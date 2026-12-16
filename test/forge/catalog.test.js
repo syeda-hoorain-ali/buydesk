@@ -37,3 +37,26 @@ test('generated manifest matches the catalog (run npm run build:manifest if this
   for (const k of MCP_TOOL_KEYS) assert.match(mcpBlock, new RegExp(`- ${k}\\b`));
   assert.ok(!/submit-request/.test(mcpBlock));
 });
+
+test('manifest scopes: read:permission:jira (permission checks) and no read:group:jira', () => {
+  const manifest = readFileSync(new URL('../../manifest.yml', import.meta.url), 'utf8');
+  const scopes = manifest.split(/^\s*scopes:\s*$/m)[1].split('\n').map((l) => l.trim()).filter((l) => l.startsWith('- ')).map((l) => l.slice(2));
+  assert.ok(scopes.includes('read:permission:jira'));
+  assert.ok(!scopes.includes('read:group:jira'));
+});
+
+test('every action and MCP twin handler is exported by src/forge/index.js', () => {
+  // Read the source instead of importing it: importing would start the Forge runtime.
+  const source = readFileSync(new URL('../../src/forge/index.js', import.meta.url), 'utf8');
+  const exported = new Set([...source.matchAll(/export const (\w+)\s*=/g)].map((m) => m[1]));
+  for (const a of [...ACTIONS, ...MCP_ACTIONS]) assert.ok(exported.has(a.method), `${a.method} is not exported`);
+  // The manifest function handlers must point at the same names.
+  const manifest = readFileSync(new URL('../../manifest.yml', import.meta.url), 'utf8');
+  for (const a of MCP_ACTIONS) assert.match(manifest, new RegExp(`handler: forge/index\\.${a.method}\\b`));
+});
+
+test('add-request-line accepts an optional clientRequestId (FR-27)', () => {
+  const entry = ACTIONS.find((a) => a.key === 'add-request-line');
+  assert.equal(entry.inputs.clientRequestId.type, 'string');
+  assert.equal(entry.inputs.clientRequestId.required, false);
+});

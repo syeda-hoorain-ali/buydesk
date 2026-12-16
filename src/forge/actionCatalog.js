@@ -67,6 +67,8 @@ export const ACTIONS = [
       quantity: i('Number of units.', true),
       unitPrice: n('Price per unit.', true),
       vendor: s('Vendor for this line.'),
+      // FR-27: a retried call with the same id must not add the line twice.
+      clientRequestId: s('Caller-chosen id; sending it again does not add the line twice.'),
     },
   },
   {

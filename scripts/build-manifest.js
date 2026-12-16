@@ -150,7 +150,7 @@ permissions:
     - read:jira-work
     - write:jira-work
     - read:jira-user
-    - read:group:jira
+    - read:permission:jira
 `;
 writeFileSync(new URL('../manifest.yml', import.meta.url), manifest);
 console.log('manifest.yml written');

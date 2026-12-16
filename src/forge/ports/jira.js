@@ -7,13 +7,19 @@
  * code serves Rovo actions, MCP tools and the UI. The app acts with its own
  * identity and performs those authorization checks itself.
  *
- * Every function fails CLOSED: if Jira says no or errors, the answer is "no".
+ * Every permission function fails CLOSED: if Jira says no or errors, the answer is "no".
+ * Write functions (labels, comments) throw; the error carries `.status` (for
+ * example 404 when the work item was deleted) so the service can tell
+ * "work item gone" apart from "Jira is down".
  */
 import api, { route } from '@forge/api';
 
-/** Call Jira as the app and throw a readable error on a non-2xx response. */
-async function jira(method, path, body) {
-  const response = await api.asApp().requestJira(path, {
+/** The real transport: Jira REST as the app. Tests pass their own fake instead. */
+const defaultRequest = (path, init) => api.asApp().requestJira(path, init);
+
+/** Call Jira and throw a readable error (with `.status`) on a non-2xx response. */
+async function callJira(request, method, path, body) {
+  const response = await request(path, {
     method,
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -39,7 +45,25 @@ function adfParagraph(text, mentionAccountId) {
 /** The label prefix used for state labels, e.g. bd-pending-approval. */
 const STATE_LABEL_PREFIX = 'bd-';
 
-export function createJiraPort() {
+/**
+ * How long an "is admin?" answer is reused. The port object lives for the whole
+ * warm container (it is created once per cold start in runtime.js), so a plain
+ * Map would remember an answer for hours. A few seconds covers one invocation,
+ * where the same check can run several times, without hiding a revoked admin.
+ */
+const ADMIN_CACHE_MS = 10_000;
+
+/** Jira's bulk user API accepts at most this many accountIds per call. */
+const USER_BULK_BATCH = 90;
+
+/**
+ * @param {{request?: (path:*, init:object) => Promise<Response>}} [options]
+ *   `request` replaces asApp().requestJira; only unit tests set it.
+ */
+export function createJiraPort({ request = defaultRequest } = {}) {
+  const jira = (method, path, body) => callJira(request, method, path, body);
+  // accountId -> {value, at}; see ADMIN_CACHE_MS.
+  const adminCache = new Map();
   return {
     /** Create the work item for a request. */
     async createIssue({ projectKey, workType, summary, labels, description }) {
@@ -76,14 +100,29 @@ export function createJiraPort() {
       return groups.map((g) => g.name);
     },
 
-    /** Is the user a Jira administrator? Checked through group membership. */
+    /**
+     * Is the user a Jira administrator (global permission ADMINISTER)?
+     * Uses the permission check API rather than group names, because admin
+     * rights can come from any group an admin configured.
+     * Needs the scope read:permission:jira. Fails closed on any error.
+     */
     async isAdmin(accountId) {
+      if (!accountId) return false;
+      const cached = adminCache.get(accountId);
+      if (cached && Date.now() - cached.at < ADMIN_CACHE_MS) return cached.value;
+      let value = false;
       try {
-        const groups = await this.getGroups(accountId);
-        return groups.some((g) => ['jira-administrators', 'site-admins', 'administrators'].includes(g.toLowerCase()));
+        const result = await jira('POST', route`/rest/api/3/permissions/check`, {
+          accountId,
+          globalPermissions: ['ADMINISTER'],
+        });
+        value = Array.isArray(result?.globalPermissions) && result.globalPermissions.includes('ADMINISTER');
       } catch {
-        return false; // fail closed
+        // Fail closed and do NOT cache the failure, so the next call retries.
+        return false;
       }
+      adminCache.set(accountId, { value, at: Date.now() });
+      return value;
     },
 
     /** Can the user browse this work item? Used before showing a request. */
@@ -109,6 +148,45 @@ export function createJiraPort() {
         if (err.status === 404) return false;
         throw err;
       }
+    },
+
+    /**
+     * Find the work item of a request by its number, e.g. BD-0001 (used to
+     * repair a request whose issue key was not stored). The summary always
+     * starts with "[BD-0001]"; the inner escaped quotes make JQL search for the
+     * exact phrase. Returns {key} or null when nothing matches.
+     */
+    async findIssueByRequestNo(requestNo) {
+      // Only accept the request-number format, so nothing else can reach the JQL text.
+      if (!/^BD-\d+$/.test(String(requestNo))) return null;
+      const jql = `labels = buydesk AND summary ~ "\\"[${requestNo}]\\""`;
+      const res = await jira('GET', route`/rest/api/3/search/jql?jql=${jql}&fields=summary&maxResults=5`);
+      // Text search is fuzzy: confirm the summary really starts with the number.
+      const hit = (res?.issues || []).find((i) => String(i.fields?.summary || '').startsWith(`[${requestNo}]`));
+      return hit ? { key: hit.key } : null;
+    },
+
+    /**
+     * Display names for many people at once: {accountId: displayName}.
+     * Unknown or deleted accounts are simply missing from the result, and a
+     * failed batch is skipped, so callers must fall back to the accountId.
+     */
+    async getUserNames(accountIds) {
+      const ids = [...new Set((accountIds || []).filter((id) => typeof id === 'string' && id))];
+      const names = {};
+      for (let i = 0; i < ids.length; i += USER_BULK_BATCH) {
+        const batch = ids.slice(i, i + USER_BULK_BATCH);
+        // URLSearchParams repeats ?accountId=..&accountId=.. and route`` inserts it already encoded.
+        const params = new URLSearchParams({ maxResults: String(batch.length) });
+        batch.forEach((id) => params.append('accountId', id));
+        try {
+          const res = await jira('GET', route`/rest/api/3/user/bulk?${params}`);
+          for (const u of res?.values || []) if (u.accountId) names[u.accountId] = u.displayName || u.accountId;
+        } catch (err) {
+          console.warn('BuyDesk: user name lookup failed', err?.status);
+        }
+      }
+      return names;
     },
 
     /** Projects and work types for the admin page pickers. */

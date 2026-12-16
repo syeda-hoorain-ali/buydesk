@@ -189,6 +189,11 @@ modules:
           type: string
           required: false
           description: "Vendor for this line."
+        clientRequestId:
+          title: "clientRequestId"
+          type: string
+          required: false
+          description: "Caller-chosen id; sending it again does not add the line twice."
     - key: add-quote
       name: "Add vendor quote"
       function: addQuote
@@ -480,6 +485,11 @@ modules:
           type: string
           required: false
           description: "Vendor for this line."
+        clientRequestId:
+          title: "clientRequestId"
+          type: string
+          required: false
+          description: "Caller-chosen id; sending it again does not add the line twice."
     - key: compare-quotes-mcp
       name: "Compare quotes (MCP)"
       function: compareQuotesMcp
@@ -620,4 +630,4 @@ permissions:
     - read:jira-work
     - write:jira-work
     - read:jira-user
-    - read:group:jira
+    - read:permission:jira
