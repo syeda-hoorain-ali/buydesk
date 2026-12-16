@@ -20,8 +20,9 @@ import {
   Stack,
   Text,
   TextArea,
+  User,
 } from '@forge/react';
-import { describeError, formatMoney, sourceMeta, stateMeta } from './format.js';
+import { describeError, formatMoney, personOf, sourceMeta, stateMeta } from './format.js';
 
 /** Request state as a Lozenge. The glyph keeps it readable without colour. */
 export const StateLozenge = ({ state }) => {
@@ -40,6 +41,19 @@ export const SourceBadge = ({ source }) => {
 };
 
 /** A money amount formatted in the install currency. */
+/**
+ * Show a person from a service row (see personOf in format.js).
+ * Prefers the name the server resolved; if only an accountId came back, the UI
+ * Kit <User> component looks the name up (respecting the person's privacy
+ * settings); with nothing at all it shows the fallback text.
+ */
+export const Person = ({ row, prefix, fallback = '-' }) => {
+  const { name, accountId } = personOf(row, prefix);
+  if (name) return <Text>{name}</Text>;
+  if (accountId) return <User accountId={accountId} />;
+  return <Text>{fallback}</Text>;
+};
+
 export const Money = ({ amount, currency }) => <Text>{formatMoney(amount, currency)}</Text>;
 
 /** Placeholder shown while a resolver call is in flight. */

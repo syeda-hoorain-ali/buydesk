@@ -35,7 +35,7 @@ import ForgeReconciler, {
 import { callService, useService } from '../shared/hooks.js';
 import { normalizeStatus, outstandingQty, sortApprovals } from '../shared/normalize.js';
 import { ACTION_META, availableActions, canCompare, deriveViewer } from '../shared/buttons.js';
-import { buildActionCall, validateQuote, validateReceipt } from '../shared/actions.js';
+import { buildActionCall, cancelNeedsReason, validateQuote, validateReceipt } from '../shared/actions.js';
 import {
   commentRequired,
   describeAction,
@@ -50,6 +50,7 @@ import {
   ErrorBanner,
   Field,
   Loading,
+  Person,
   Section,
   SourceBadge,
   StateLozenge,
@@ -187,7 +188,11 @@ const ApprovalTrail = ({ approvals }) => (
     rows={sortApprovals(approvals).map((a, i) =>
       makeRow(`appr-${i}`, [
         String(a.step),
-        `${(a.approver && a.approver.displayName) || 'Unassigned'} (${a.roleLabel || roleLabel(a.role)})`,
+        // Name (resolved by the server, or looked up by <User>) followed by the role.
+        <Inline space="space.050" alignBlock="center">
+          <Person row={a} prefix="approver" fallback="Unassigned" />
+          <Text>({a.roleLabel || roleLabel(a.role)})</Text>
+        </Inline>,
         stepStatusText(a.status),
         a.decidedAt ? formatDate(a.decidedAt) : '-',
         a.comment || '-',
@@ -229,7 +234,7 @@ const ActivityList = ({ activity }) => (
     label="Recent activity"
     head={makeHead(['When', 'Source', 'Actor', 'Event'])}
     rows={activity.map((e, i) =>
-      makeRow(`act-${i}`, [formatDate(e.at), <SourceBadge source={e.source} />, e.actorName || e.actor || '-', e.summary || e.event || '-'])
+      makeRow(`act-${i}`, [formatDate(e.at), <SourceBadge source={e.source} />, <Person row={e} prefix="actor" />, e.summary || e.event || '-'])
     )}
     emptyView={<EmptyState header="No activity yet" description="Events appear as people and agents work on this request." />}
   />
@@ -588,12 +593,18 @@ const App = () => {
       budget: status.budget,
     });
     const isDecision = action === 'approve' || action === 'reject' || action === 'request_changes';
-    const needsComment = isDecision || action === 'accept_variance';
+    // Cancelling an APPROVED/ORDERED request needs a written reason (sent as `reason`).
+    const cancelReason = action === 'cancel' && cancelNeedsReason(request.state);
+    const needsComment = isDecision || action === 'accept_variance' || cancelReason;
+    // Label shown above the comment box, depending on what the comment is for.
+    let commentLabel = null;
+    if (cancelReason) commentLabel = 'Reason for cancelling';
+    else if (needsComment) commentLabel = action === 'approve' && status.budget.overBudget ? 'Override note' : 'Comment';
     confirmDialog = (
       <ConfirmModal
         summary={summary}
-        commentLabel={needsComment ? (action === 'approve' && status.budget.overBudget ? 'Override note' : 'Comment') : null}
-        commentRequired={action === 'accept_variance' ? true : commentRequired(action, status.budget.overBudget)}
+        commentLabel={commentLabel}
+        commentRequired={action === 'accept_variance' || cancelReason ? true : commentRequired(action, status.budget.overBudget)}
         busy={busy}
         error={actionError}
         danger={action === 'reject' || action === 'cancel'}
@@ -650,7 +661,7 @@ const App = () => {
           <Text>{formatDate(request.needBy)}</Text>
         </Field>
         <Field label="Requester">
-          <Text>{(request.requester && request.requester.displayName) || '-'}</Text>
+          <Person row={request} prefix="requester" />
         </Field>
         <Field label="Cost center">
           <Text>{request.costCenter || '-'}</Text>

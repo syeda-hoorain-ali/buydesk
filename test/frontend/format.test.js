@@ -4,7 +4,7 @@ import {
   buildFilters, chartRows, commentRequired, describeAction, describeError, formatDate, formatMoney,
   parseAmount, sourceMeta, stateMeta, stepStatusText,
 } from '../../src/frontend/shared/format.js';
-import { buildActionCall, toResult, validateQuote, validateReceipt } from '../../src/frontend/shared/actions.js';
+import { buildActionCall, cancelNeedsReason, toResult, validateQuote, validateReceipt } from '../../src/frontend/shared/actions.js';
 import { normalizeStatus, outstandingQty, sortApprovals } from '../../src/frontend/shared/normalize.js';
 
 test('formatMoney formats currency and handles blanks', () => {
@@ -100,4 +100,21 @@ test('sortApprovals and outstandingQty', () => {
   assert.deepEqual(sortApprovals([{ step: 2 }, { step: 1 }]).map((a) => a.step), [1, 2]);
   assert.equal(outstandingQty({ quantity: 5, received: 2 }), 3);
   assert.equal(outstandingQty({ ordered: 5, received: 9 }), 0);
+});
+
+test('cancel sends the reason, required only for APPROVED/ORDERED', () => {
+  assert.deepEqual(buildActionCall('cancel', 'BD-1').payload, { requestNo: 'BD-1', confirm: true });
+  assert.deepEqual(buildActionCall('cancel', 'BD-1', { comment: ' budget cut ' }).payload, { requestNo: 'BD-1', confirm: true, reason: 'budget cut' });
+  assert.equal(cancelNeedsReason('APPROVED'), true);
+  assert.equal(cancelNeedsReason('ORDERED'), true);
+  assert.equal(cancelNeedsReason('DRAFT'), false);
+});
+
+test('personOf prefers server names and falls back to the accountId', async () => {
+  const { personOf } = await import('../../src/frontend/shared/format.js');
+  assert.deepEqual(personOf({ approverName: 'Omar', approver: { accountId: 'a1', displayName: null } }, 'approver'), { name: 'Omar', accountId: 'a1' });
+  assert.deepEqual(personOf({ requester: { accountId: 'r1', displayName: 'Maya' } }, 'requester'), { name: 'Maya', accountId: 'r1' });
+  assert.deepEqual(personOf({ actor: 'acc-9' }, 'actor'), { name: null, accountId: 'acc-9' });
+  assert.deepEqual(personOf({ actorName: ' ', actor: null }, 'actor'), { name: null, accountId: null });
+  assert.deepEqual(personOf(null, 'actor'), { name: null, accountId: null });
 });

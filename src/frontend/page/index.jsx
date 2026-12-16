@@ -20,8 +20,8 @@ import ForgeReconciler, {
   TabPanel,
   Tabs,
   Text,
-  Textfield,
   StackBarChart,
+  UserPicker,
 } from '@forge/react';
 import { callService, useService } from '../shared/hooks.js';
 import { buildActionCall } from '../shared/actions.js';
@@ -36,7 +36,7 @@ import {
   formatMoney,
   stateMeta,
 } from '../shared/format.js';
-import { ConfirmModal, ErrorBanner, IssueLink, Loading, SourceBadge, StateLozenge } from '../shared/components.jsx';
+import { ConfirmModal, ErrorBanner, IssueLink, Loading, Person, SourceBadge, StateLozenge } from '../shared/components.jsx';
 
 /** Build a DynamicTable head from a list of column titles. */
 const makeHead = (titles) => ({ cells: titles.map((t) => ({ key: t, content: t })) });
@@ -115,7 +115,7 @@ const OverviewTab = () => {
           label="Requests waiting for approval too long"
           head={makeHead(['Request', 'Title', 'Waiting step', 'Hours waiting'])}
           rows={waiting.map((w) =>
-            makeRow(`wait-${w.requestNo}`, [<IssueLink issueKey={w.issueKey}>{w.requestNo}</IssueLink>, w.title, w.approverName || '-', `⏳ ${w.hoursWaiting}h`])
+            makeRow(`wait-${w.requestNo}`, [<IssueLink issueKey={w.issueKey}>{w.requestNo}</IssueLink>, w.title, <Person row={w} prefix="approver" />, `⏳ ${w.hoursWaiting}h`])
           )}
           emptyView={<EmptyState header="Nothing is overdue" description="Approvals are within the reminder threshold." />}
         />
@@ -132,6 +132,7 @@ const EMPTY_FILTERS = { state: '', costCenter: '', requester: '', source: '', fr
 const RequestsTab = () => {
   const [form, setForm] = useState(EMPTY_FILTERS); // what the inputs show
   const [applied, setApplied] = useState({}); // what was last sent to the server
+  const [resetCount, setResetCount] = useState(0); // bumps on Clear to reset the UserPicker
   const { status, data, error, reload } = useService('listRequests', { filters: applied });
   const dash = useService('getDashboard', {}); // only for cost center options + currency
 
@@ -159,8 +160,16 @@ const RequestsTab = () => {
           <Select isClearable options={SOURCE_OPTIONS} value={findOpt(SOURCE_OPTIONS, form.source)} onChange={pick('source')} placeholder="Any source" />
         </Stack>
         <Stack space="space.050">
-          <Text weight="bold">Requester name</Text>
-          <Textfield value={form.requester} onChange={(e) => set('requester')(e.target.value)} />
+          {/* The service filters by the requester's Jira accountId, so pick a person
+              rather than typing a name. `key` remounts the picker on Clear, which
+              is the simplest way to empty it. Clearing the picker sends null. */}
+          <UserPicker
+            key={`requester-${resetCount}`}
+            label="Requester"
+            name="requester"
+            placeholder="Anyone"
+            onChange={(user) => set('requester')(user && user.id ? user.id : '')}
+          />
         </Stack>
         <Stack space="space.050">
           <Text weight="bold">From</Text>
@@ -177,6 +186,7 @@ const RequestsTab = () => {
           onClick={() => {
             setForm(EMPTY_FILTERS);
             setApplied({});
+            setResetCount((n) => n + 1);
           }}
         >
           Clear
@@ -211,7 +221,7 @@ const RequestsTab = () => {
             { key: 'title', content: r.title },
             { key: 'state', content: <StateLozenge state={r.state} />, sortValue: stateMeta(r.state).label },
             { key: 'costCenter', content: r.costCenter || '-', sortValue: r.costCenter || '' },
-            { key: 'requester', content: (r.requester && r.requester.displayName) || '-' },
+            { key: 'requester', content: <Person row={r} prefix="requester" /> },
             { key: 'total', content: formatMoney(r.total, currency), sortValue: Number(r.total) },
             { key: 'createdAt', content: formatDate(r.createdAt), sortValue: r.createdAt || '' },
             { key: 'source', content: <SourceBadge source={r.source} /> },
@@ -297,7 +307,7 @@ const ApprovalsTab = () => {
             formatDate(a.since),
             <IssueLink issueKey={a.issueKey}>{a.requestNo}</IssueLink>,
             a.title,
-            (a.requester && a.requester.displayName) || '-',
+            <Person row={a} prefix="requester" />,
             formatMoney(a.total, currency),
             a.overBudget ? '✖ Over budget' : '✔ Within budget',
             <Inline space="space.050">

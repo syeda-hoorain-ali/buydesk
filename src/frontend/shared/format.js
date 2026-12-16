@@ -290,3 +290,27 @@ export function parseAmount(text) {
   if (cleaned === '' || !/^-?\d+(\.\d+)?$/.test(cleaned)) return NaN;
   return Number(cleaned);
 }
+
+/**
+ * Work out how to show a person attached to a row, tolerating every shape the
+ * service may send while it moves to batch-resolved names:
+ *   row.<prefix>Name               e.g. approverName, actorName (flat string)
+ *   row.<prefix>.displayName/name  e.g. approver: {accountId, displayName}
+ *   row.<prefix> as a string       e.g. actor: '5b10...' (an accountId)
+ *   row.<prefix>AccountId          e.g. approverAccountId
+ * Returns the best name we have and the accountId (so the UI can fall back to
+ * the UI Kit <User> component, which resolves the name in the browser).
+ *
+ * @param {object} row any object holding the person
+ * @param {string} prefix 'requester' | 'approver' | 'actor' | ...
+ * @returns {{name:string|null, accountId:string|null}}
+ */
+export function personOf(row, prefix) {
+  if (!row || typeof row !== 'object') return { name: null, accountId: null };
+  const nested = row[prefix];
+  const obj = nested && typeof nested === 'object' ? nested : {};
+  const clean = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+  const name = clean(row[`${prefix}Name`]) || clean(obj.displayName) || clean(obj.name);
+  const accountId = clean(obj.accountId) || clean(row[`${prefix}AccountId`]) || (typeof nested === 'string' ? clean(nested) : null);
+  return { name, accountId };
+}

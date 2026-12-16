@@ -45,7 +45,7 @@ The panel does not yet expose add/remove line buttons (only edit of existing lin
 ## 3. Global page
 - `getDashboard {}` -> `{currency, costCenters:[{code,name,budget,spent,committed,remaining}], byState:[{state,count,total}], waitingLong:[{requestNo,issueKey,title,approverName,hoursWaiting}]}`
 - `listRequests {filters:{state,costCenter,requester,source,from,to}}` -> `{currency, requests:[{requestNo,issueKey,title,state,total,costCenter,requester:{displayName},createdAt,source}]}`
-  (`requester` is a name substring; `from`/`to` are `YYYY-MM-DD`; `source` is the source of the creating event.)
+  (`requester` is the requester's Jira accountId, picked with a UserPicker; `from`/`to` are `YYYY-MM-DD`; `source` is the source of the creating event.)
 - `listMyApprovals {}` -> `{currency, approvals:[{requestNo,issueKey,title,requester:{displayName},total,since,overBudget,amountOver,remainingAfter}]}`
 
 ## 4. Admin page
@@ -66,5 +66,5 @@ The panel does not yet expose add/remove line buttons (only edit of existing lin
 - Spec 9.1 lists "Close" under RECEIVED; the contract has no close method (the state machine closes automatically on a passing match), so the UI renders only **Accept variance**.
 - Cost center budget is one amount per period, not per-period overrides. If per-period budgets are needed, extend the cost-center payload.
 - The manifest must point `jira:issuePanel`, `jira:globalPage`, `jira:adminPage` `resource.path` at `src/frontend/panel/index.jsx`, `src/frontend/page/index.jsx`, `src/frontend/admin/index.jsx`
-  and give them a `resolver`; the old `src/frontend/index.jsx` hello-world is now unused and can be deleted. Chart components (`StackBarChart`) require a recent `@forge/react`.
+  and give them a `resolver`; the template hello-world UI (and its `getText` resolver) has been removed. Chart components (`StackBarChart`) require a recent `@forge/react`.
 - The panel is hidden by label only if the manifest uses a `displayConditions` / JQL-style condition; otherwise it renders the "Not a BuyDesk request" empty state.

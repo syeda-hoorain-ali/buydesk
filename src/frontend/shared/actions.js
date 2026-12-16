@@ -24,9 +24,22 @@ export function toResult(raw) {
 }
 
 /**
+ * Cancelling a request that was already approved or ordered is a Finance/admin
+ * decision and the service requires a written reason for it (spec 11.1).
+ * Draft cancellations (the requester withdrawing) need no reason.
+ *
+ * @param {string} state current request state
+ * @returns {boolean} true when the cancel dialog must ask for a reason
+ */
+export function cancelNeedsReason(state) {
+  return state === 'APPROVED' || state === 'ORDERED';
+}
+
+/**
  * @param {string} action action id from buttons.js
  * @param {string} requestNo e.g. BD-0001
  * @param {{comment?:string, selectedQuoteId?:string, lineNo?:number, quantity?:number}} [extra]
+ *   For `cancel`, `comment` is the cancellation reason and is sent as `reason`.
  * @returns {{method:string, payload:object}}
  */
 export function buildActionCall(action, requestNo, extra = {}) {
@@ -48,8 +61,12 @@ export function buildActionCall(action, requestNo, extra = {}) {
       return { method: 'recordReceipt', payload: { requestNo, lineNo: extra.lineNo, quantity: extra.quantity } };
     case 'accept_variance':
       return { method: 'acceptVariance', payload: { requestNo, comment } };
-    case 'cancel':
-      return { method: 'cancelRequest', payload: { requestNo, confirm: true } };
+    case 'cancel': {
+      // The service names the cancel comment "reason"; only send it when given.
+      const payload = { requestNo, confirm: true };
+      if (comment) payload.reason = comment;
+      return { method: 'cancelRequest', payload };
+    }
     default:
       throw new Error(`Unknown action: ${action}`);
   }
