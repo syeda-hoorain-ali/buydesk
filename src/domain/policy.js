@@ -109,8 +109,10 @@ export function evaluatePolicy(input, customPolicy = {}) {
  *   configured approver in STEP_ORDER (owner -> security -> finance -> executive),
  *   even if that role is not otherwise required. If nobody higher exists the
  *   request is blocked with a message to ask an admin.
- * - One person never holds two steps (FR-14): adjacent steps with the same
- *   approver collapse into the higher step, unless `allowSamePersonTwice`.
+ * - One person never holds two steps (FR-14): if the same approver appears in
+ *   more than one step (adjacent or not, e.g. owner=A, security=B, finance=A)
+ *   only their HIGHEST step is kept, unless `allowSamePersonTwice`. Steps are
+ *   in ascending seniority (STEP_ORDER), so "highest" means "last".
  *
  * @param {string[]} steps ordered step names from evaluatePolicy
  * @param {Object<string,string>} approvers step name -> Jira accountId
@@ -141,10 +143,12 @@ export function resolveApprovalChain(steps, approvers, requesterId, opts = {}) {
       violations.push({ rule: 'R-APPROVER', message: `No approver is configured for the ${role} step.` });
       continue;
     }
-    // Collapse a repeat of the previous person into the later (higher) step.
-    const prev = resolved[resolved.length - 1];
-    if (prev && prev.approverId === approverId && !opts.allowSamePersonTwice) resolved.pop();
     resolved.push({ role, approverId });
   }
-  return { chain: resolved.map((r, i) => ({ stepNo: i + 1, ...r })), violations };
+  // De-duplicate people: keep a step only if the same person does not hold a later
+  // (more senior) step. With allowSamePersonTwice the admin opted out of this rule.
+  const deduped = opts.allowSamePersonTwice
+    ? resolved
+    : resolved.filter((r, i) => !resolved.slice(i + 1).some((later) => later.approverId === r.approverId));
+  return { chain: deduped.map((r, i) => ({ stepNo: i + 1, ...r })), violations };
 }

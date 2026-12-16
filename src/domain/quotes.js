@@ -54,32 +54,79 @@ export function compareQuotes(quotes, { needBy, today }) {
 }
 
 /**
- * Check that LLM text only contains numbers present in the structured input
+ * Check that LLM text only mentions facts present in the structured input
  * (spec 8.4: reject otherwise and use the fixed template). Also enforces the
  * 120-word limit.
+ *
+ * Rules, in order:
+ * 1. At most 120 words.
+ * 2. No URLs (http://, https://, www.) at all: the model has no reason to link anywhere.
+ * 3. Request numbers (BD-0001) must appear as a request number in the input.
+ * 4. ISO dates (2026-12-20) must appear as a date string in the input.
+ * 5. Every other number must equal a value from a NUMERIC field of the input.
+ *    Numbers inside free text (vendor names, warning messages, terms) never
+ *    count as allowed, because they can be written by a vendor and would let
+ *    a crafted quote "whitelist" invented figures. Vendor names are removed
+ *    from the text before checking, so "Vendor 3" is fine as a name.
+ *    Formats are compared by value, so 6250, 6,250, $6,250 and 6,250.00 all match
+ *    the input number 6250 (the "$" and "%" signs are not part of the number).
+ *    Fields whose key ends in "Minor" are minor units and also match value / 100.
  *
  * @param {string} text model output
  * @param {*} inputData the exact object given to the model
  * @returns {boolean} true if the text is safe to show
  */
 export function isRationaleValid(text, inputData) {
-  if (typeof text !== 'string' || text.trim().split(/\s+/).length > 120) return false;
-  const allowed = new Set();
-  // Collect every number that appears in the input, in its common spellings.
-  const collect = (v) => {
-    if (typeof v === 'number') {
-      allowed.add(String(v));
-      allowed.add(v.toLocaleString('en-US'));
-      allowed.add(String(Math.round(v) / 100));
-      allowed.add((Math.round(v) / 100).toLocaleString('en-US', { minimumFractionDigits: 2 }));
-      allowed.add((Math.round(v) / 100).toLocaleString('en-US'));
+  if (typeof text !== 'string' || !text.trim() || text.trim().split(/\s+/).length > 120) return false;
+  // Rule 2: any link is rejected outright.
+  if (/https?:\/\/|www\./i.test(text)) return false;
+
+  // Walk the input once and collect the allowed facts by kind.
+  const allowedCents = new Set(); // numeric values in hundredths, so 5.9 and 5.90 compare equal
+  const allowedDates = new Set(); // 'YYYY-MM-DD'
+  const allowedRequestNos = new Set(); // 'BD-0001' (upper case)
+  const vendorNames = new Set(); // removed from the text before number checks
+  const collect = (v, key = '') => {
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      allowedCents.add(Math.round(v * 100));
+      // Minor-unit fields (e.g. totalMinor: 590000) may be spoken as 5,900.00.
+      if (/Minor$/.test(key)) allowedCents.add(Math.round(v));
     } else if (typeof v === 'string') {
-      (v.match(/\d[\d,.]*/g) || []).forEach((n) => allowed.add(n.replace(/[.,]$/, '')));
-    } else if (v && typeof v === 'object') Object.values(v).forEach(collect);
+      // Strings only contribute whole structured values, never digits found inside prose.
+      if (/^\d{4}-\d{2}-\d{2}$/.test(v)) allowedDates.add(v);
+      else if (/^BD-\d+$/i.test(v)) allowedRequestNos.add(v.toUpperCase());
+      if (key === 'vendor' && v.trim()) vendorNames.add(v.trim());
+    } else if (Array.isArray(v)) {
+      v.forEach((item) => collect(item, key));
+    } else if (v && typeof v === 'object') {
+      Object.entries(v).forEach(([k, item]) => collect(item, k));
+    }
   };
   collect(inputData);
-  const found = text.match(/\d[\d,.]*\d|\d/g) || [];
-  return found.every((n) => allowed.has(n.replace(/[.,]$/, '')));
+
+  let rest = text;
+  // Rule 3: request numbers. Check, then blank them out so their digits are not re-checked.
+  for (const m of rest.match(/\bBD-\d+\b/gi) || []) {
+    if (!allowedRequestNos.has(m.toUpperCase())) return false;
+  }
+  rest = rest.replace(/\bBD-\d+\b/gi, ' ');
+  // Rule 4: ISO dates.
+  for (const m of rest.match(/\b\d{4}-\d{2}-\d{2}\b/g) || []) {
+    if (!allowedDates.has(m)) return false;
+  }
+  rest = rest.replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ');
+  // Vendor names may contain digits ("Vendor 3"); remove them (longest first) before checking numbers.
+  [...vendorNames].sort((a, b) => b.length - a.length).forEach((name) => { rest = rest.split(name).join(' '); });
+
+  // Rule 5: every remaining number must match a numeric input value.
+  const found = rest.match(/\d[\d,.]*\d|\d/g) || [];
+  return found.every((raw) => {
+    const n = raw.replace(/[.,]+$/, '');
+    // Accept plain digits with optional decimals, or correctly grouped thousands (6,250.00).
+    if (!/^\d+(\.\d+)?$/.test(n) && !/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(n)) return false;
+    const value = Number(n.replace(/,/g, ''));
+    return Number.isFinite(value) && allowedCents.has(Math.round(value * 100));
+  });
 }
 
 /**

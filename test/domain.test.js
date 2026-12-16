@@ -283,3 +283,36 @@ test('review: string validation trims first and has a default limit', () => {
   assert.equal(d.validateLineCount(50), 50);
   assert.throws(() => d.validateRawText('x'.repeat(20001)));
 });
+
+test('review: same person in NON-adjacent steps keeps only the higher step', () => {
+  const approvers = { owner: 'A', security: 'B', finance: 'A' };
+  const r = d.resolveApprovalChain(['owner', 'security', 'finance'], approvers, 'maya');
+  assert.deepEqual(r.chain.map((c) => [c.stepNo, c.role, c.approverId]), [[1, 'security', 'B'], [2, 'finance', 'A']]);
+  const kept = d.resolveApprovalChain(['owner', 'security', 'finance'], approvers, 'maya', { allowSamePersonTwice: true });
+  assert.deepEqual(kept.chain.map((c) => c.role), ['owner', 'security', 'finance']);
+});
+
+test('review: rationale numbers come only from numeric fields, any common format', () => {
+  const input = {
+    requestNo: 'BD-0007',
+    needBy: '2026-12-30',
+    ranked: [
+      { rank: 1, vendor: 'Vendor 3', total: 6250, deliveryDays: 21, warnings: ['Vendor 3 delivers in 21 days, 99 too late.'], terms: 'Net 45' },
+      { rank: 2, vendor: 'Acme', total: 6500.5, deliveryDays: 5 },
+    ],
+    premium: 250.5,
+    premiumPct: 4,
+  };
+  for (const ok of ['Vendor 3 costs 6,250.00.', 'Vendor 3 costs $6,250.', 'Vendor 3 costs 6250 in 21 days.',
+    'Acme is $250.50 (4%) more at 6,500.50.', 'BD-0007 is needed by 2026-12-30.']) {
+    assert.equal(d.isRationaleValid(ok, input), true, ok);
+  }
+  // Numbers that only appear inside strings (warning text, terms) are not allowed.
+  assert.equal(d.isRationaleValid('It is 99 days late.', input), false);
+  assert.equal(d.isRationaleValid('Pay on Net 45.', input), false);
+  // Unknown request numbers, dates, URLs and badly grouped numbers are rejected.
+  assert.equal(d.isRationaleValid('See BD-0008.', input), false);
+  assert.equal(d.isRationaleValid('Needed by 2026-12-31.', input), false);
+  assert.equal(d.isRationaleValid('Details at https://example.com', input), false);
+  assert.equal(d.isRationaleValid('Costs 62,50.', input), false);
+});
