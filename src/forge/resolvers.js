@@ -16,7 +16,7 @@ export const UI_METHODS = [
   'getBudgetStatus', 'checkPolicy', 'getRequestStatus', 'listMyApprovals', 'listRequests', 'getDashboard',
   'listAudit', 'exportAuditCsv', 'draftRequest', 'addRequestLine', 'updateRequest', 'removeLine', 'cancelRequest',
   'addQuote', 'compareQuotes', 'selectQuote', 'submitRequest', 'decideRequest', 'createPurchaseOrder',
-  'recordReceipt', 'acceptVariance',
+  'recordReceipt', 'acceptVariance', 'reassignStep',
 ];
 
 export function buildResolver() {
