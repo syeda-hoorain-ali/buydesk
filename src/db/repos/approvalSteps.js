@@ -68,13 +68,17 @@ export function createApprovalStepsRepo(db) {
     /**
      * Compare-and-swap update: change the step only if its status is still
      * `expectedStatus`. Used to record a decision exactly once even when two
-     * approvers click at the same moment.
+     * approvers click at the same moment. When `expectedApproverId` is given
+     * the assigned approver must also be unchanged (a reassignment in between
+     * makes the old approver's decision fail).
      * @returns {Promise<boolean>} true when this call changed the step
      */
-    async updateIfStatus(id, expectedStatus, fields) {
+    async updateIfStatus(id, expectedStatus, fields, expectedApproverId) {
       const set = buildSet(UPDATABLE, fields, CONVERT);
       if (!set.sql) return false;
-      const result = await db.exec(`UPDATE approval_steps SET ${set.sql} WHERE id = ? AND status = ?`, [...set.params, id, expectedStatus]);
+      const result = expectedApproverId
+        ? await db.exec(`UPDATE approval_steps SET ${set.sql} WHERE id = ? AND status = ? AND approver_account_id = ?`, [...set.params, id, expectedStatus, expectedApproverId])
+        : await db.exec(`UPDATE approval_steps SET ${set.sql} WHERE id = ? AND status = ?`, [...set.params, id, expectedStatus]);
       return result.affectedRows === 1;
     },
 

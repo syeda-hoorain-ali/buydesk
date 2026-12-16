@@ -6,12 +6,25 @@
  *   1. checks the caller is the requester and the state allows editing,
  *   2. builds the new lines in memory and validates 1 to 50 lines (FR-04),
  *   3. re-evaluates policy and budget (FR-10),
- *   4. saves the header with the optimistic version check (CONFLICT on a race),
- *   5. applies line changes,
- *   6. on a MATERIAL edit while approval is pending (quantity, unit price,
- *      vendor or cost center changed, FR-17), supersedes the old decisions and
- *      restarts the approval chain at step 1, and
+ *   4. while approval is pending, supersedes the old decisions and restarts
+ *      the approval chain at step 1 with a freshly resolved chain (see below),
+ *   5. saves the header with the optimistic version check (CONFLICT on a race),
+ *   6. applies line changes, and
  *   7. writes the audit event last.
+ *
+ * Which edits reset approvals? FR-17 names quantity, unit price, vendor and
+ * cost center as "material". We go further on purpose: while a request is
+ * PENDING_APPROVAL, EVERY edit (title, description, justification, need-by
+ * date, a line's description or category too) resets the chain, because an
+ * approver approved what they saw. A category change can also add a step
+ * (for example Security for "Software"), so the chain is always re-resolved
+ * from a fresh policy evaluation. Earlier approvals stay in the trail,
+ * marked superseded.
+ *
+ * Order matters for crash safety: the reset (4) happens BEFORE the header
+ * save (5). A crash in between leaves approvals reset for an edit that did
+ * not land, which is safe (people approve again); the opposite order could
+ * leave an edited request carrying approvals given for the old content.
  */
 import { isMaterialEdit, validateLineCount } from '../domain/index.js';
 import { requireRequester } from './access.js';
@@ -58,12 +71,17 @@ export async function applyEdit(call, request, plan) {
   const quotes = await call.repos.quotes.listByRequest(request.id);
   const evaluation = await evaluateRequest(call, { request: next, lines: newLines, quoteCount: quotes.length, costCenter });
   const material = isMaterialEdit({ costCenterId: request.costCenterId, lines: oldLines }, { costCenterId: next.costCenterId, lines: newLines });
-  const resetApprovals = request.status === 'PENDING_APPROVAL' && material;
+  // While pending, any edit resets the chain (see the header comment).
+  const resetApprovals = request.status === 'PENDING_APPROVAL';
   if (resetApprovals && evaluation.blockers.length) {
     throw fail('VALIDATION', `This change would break policy: ${evaluation.blockers.map((b) => b.message).join(' ')}`, { request });
   }
 
-  // 4. header first: the version check makes a concurrent edit fail before any line changes.
+  // 4. reset first (safe direction if we crash before the save).
+  let newRound = null;
+  if (resetApprovals) newRound = await startNewRound(call, request, evaluation.chain);
+
+  // 5. header: the version check makes a concurrent edit fail before any line changes.
   const saved = await call.repos.requests.update(request.id, expectedVersion, {
     ...header,
     totalMinor: evaluation.totalMinor,
@@ -72,10 +90,11 @@ export async function applyEdit(call, request, plan) {
   }, call.now);
   if (!saved) throw conflict(request);
 
+  // 6. lines.
   await writeLines(call, request, oldLines, newLines);
 
   let firstApprover = null;
-  if (resetApprovals) firstApprover = await resetChain(call, request, evaluation.chain, plan.reason ?? 'material edit');
+  if (newRound) firstApprover = await announceReset(call, request, newRound, plan.reason ?? 'edit while pending');
 
   await call.audit({
     request,
@@ -139,9 +158,8 @@ async function writeLines(call, request, oldLines, newLines) {
   }
 }
 
-/** Material edit while pending: supersede old decisions, restart at step 1, tell Jira. */
-async function resetChain(call, request, chain, reason) {
-  const steps = await startNewRound(call, request, chain);
+/** After a reset while pending: audit it and tell the first approver in Jira. */
+async function announceReset(call, request, steps, reason) {
   await call.audit({ request, eventType: 'APPROVALS_RESET', payload: { reason } });
   const first = steps[0];
   await syncJira(call, request.id, [{

@@ -2,24 +2,44 @@
  * Purchase order, goods receipt, three-way match and close (spec 8.3, 8.5,
  * FR-21 to FR-24). People only; never exposed over MCP.
  *
- * Segregation of duties (spec 11.2):
- *  - whoever approved the request cannot create its PO;
+ * Segregation of duties (spec 11.1 matrix and 11.2):
+ *  - the requester never creates the PO, records receipts or accepts a
+ *    variance on their own request;
+ *  - whoever approved the request (in ANY approval round) cannot create its PO;
  *  - whoever created the PO cannot record its receipts, unless an admin
  *    switched that check off (roles.allowPoCreatorReceipt).
+ *
+ * Crash safety: child rows (PO, receipt) are written first with keys that
+ * make a retry reuse them, and the request's status change is the LAST write
+ * (the commit point). Receipts are the source of truth for what arrived; the
+ * request's received value is always re-derived from them.
  */
 import { lineTotal, threeWayMatch, transition, validateReceipt, validateString } from '../domain/index.js';
-import { loadVisibleRequest, requirePerson } from './access.js';
+import { loadVisibleRequest, requireNotRequester, requirePerson } from './access.js';
+import { isFinanceFor } from './call.js';
 import { fail } from './errors.js';
 import { conflict } from './edit.js';
 import { syncJira } from './jiraSync.js';
-import { currentRound } from './steps.js';
+import { isDuplicateKeyError } from '../db/port.js';
 
-/** Procurement or Finance only (spec 11.1). */
+/** Procurement, global Finance, or this cost center's finance account (spec 11.1). */
 async function requireBuyer(call, request, action) {
   const roles = await call.roles();
-  if (!roles.isProcurement && !roles.isFinance) {
+  if (!roles.isProcurement && !isFinanceFor(roles, request)) {
     throw fail('FORBIDDEN', `Only Procurement or Finance can ${action}.`, { request });
   }
+}
+
+/** The PO of a request, or a clear error instead of a TypeError when it is missing. */
+async function requirePo(call, request) {
+  const po = await call.repos.purchaseOrders.getByRequest(request.id);
+  if (!po) throw fail('CONFLICT', `${request.requestNo} has no purchase order record. Ask Procurement to check it.`, { request });
+  return po;
+}
+
+/** True when the account decided an approval step of this request in any round (approve or otherwise). */
+function decidedAnyStep(steps, accountId) {
+  return steps.some((s) => (s.decidedBy ?? (s.status === 'approved' ? s.approverId : null)) === accountId);
 }
 
 /** PO-0001 style number. */
@@ -37,11 +57,13 @@ export async function createPurchaseOrder(call, input) {
   requirePerson(call, 'create a purchase order');
   const request = await loadVisibleRequest(call, input);
   await requireBuyer(call, request, 'create a purchase order');
+  requireNotRequester(call, request, 'create its purchase order');
   if (request.status !== 'APPROVED') {
     throw fail('INVALID_TRANSITION', `A purchase order needs an APPROVED request; ${request.requestNo} is ${request.status}.`, { request });
   }
-  const live = currentRound(await call.repos.approvalSteps.listByRequest(request.id));
-  if (live.some((s) => s.status === 'approved' && (s.decidedBy ?? s.approverId) === call.ctx.accountId)) {
+  // Every round counts: an approval that was later superseded is still an approval by this person.
+  const allSteps = await call.repos.approvalSteps.listByRequest(request.id);
+  if (decidedAnyStep(allSteps, call.ctx.accountId)) {
     throw fail('FORBIDDEN', `You approved ${request.requestNo}, so someone else must create its purchase order.`, { request });
   }
   const terms = validateString('terms', input.terms, { max: 1000, required: false }) ?? '';
@@ -59,16 +81,77 @@ export async function createPurchaseOrder(call, input) {
       details: { requestNo: request.requestNo, total: call.dec(poTotalMinor), vendor },
     });
   }
+  // 1. The PO row first. purchase_orders.request_id is UNIQUE, so a retry after
+  //    a crash (or a parallel click) finds and reuses the existing PO instead
+  //    of creating a second one.
+  let po = await call.repos.purchaseOrders.getByRequest(request.id);
+  if (!po) {
+    const fresh = {
+      id: call.repos.newId(), requestId: request.id, poNo: formatPoNo(await call.repos.counters.next('po')),
+      vendor, totalMinor: poTotalMinor, terms, issuedAt: call.now, issuedBy: call.ctx.accountId,
+    };
+    try {
+      await call.repos.purchaseOrders.insert(fresh);
+      po = fresh;
+    } catch (err) {
+      if (!isDuplicateKeyError(err)) throw err;
+      po = await requirePo(call, request); // a parallel call won; its number is used
+    }
+  }
+  // 2. Commit point: the status change.
   const status = transition(request.status, 'CREATE_PO');
   if (!(await call.repos.requests.update(request.id, request.version, { status }, call.now))) throw conflict(request);
-  const po = {
-    id: call.repos.newId(), requestId: request.id, poNo: formatPoNo(await call.repos.counters.next('po')),
-    vendor, totalMinor: poTotalMinor, terms, issuedAt: call.now, issuedBy: call.ctx.accountId,
-  };
-  await call.repos.purchaseOrders.insert(po);
-  await call.audit({ request, eventType: 'PO_CREATED', writeCall: true, payload: { poNo: po.poNo, total: call.dec(poTotalMinor), vendor, terms } });
-  await syncJira(call, request.id, [{ kind: 'label' }, { kind: 'comment', text: `Purchase order ${po.poNo} was created for ${call.fmt(poTotalMinor)}${vendor ? ` from ${vendor}` : ''}.` }]);
-  return { requestNo: request.requestNo, poNo: po.poNo, status, total: call.dec(poTotalMinor), vendor, currency: call.cfg.currency, version: request.version + 1 };
+  await call.audit({ request, eventType: 'PO_CREATED', writeCall: true, payload: { poNo: po.poNo, total: call.dec(po.totalMinor), vendor: po.vendor, terms: po.terms } });
+  await syncJira(call, request.id, [{ kind: 'label' }, { kind: 'comment', text: `Purchase order ${po.poNo} was created for ${call.fmt(po.totalMinor)}${po.vendor ? ` from ${po.vendor}` : ''}.` }]);
+  return { requestNo: request.requestNo, poNo: po.poNo, status, total: call.dec(po.totalMinor), vendor: po.vendor, currency: call.cfg.currency, version: request.version + 1 };
+}
+
+/**
+ * Work out a request's receipt state from the receipts table (the source of
+ * truth): received value, whether everything arrived, the next status and
+ * the three-way match. Pure apart from the reads.
+ */
+async function receiptState(call, request, po) {
+  const [lines, receipts] = await Promise.all([call.repos.lines.listByRequest(request.id), call.repos.receipts.listByPo(po.id)]);
+  const receivedQty = (lineId) => receipts.filter((r) => r.lineId === lineId).reduce((s, r) => s + r.quantity, 0);
+  const matchLines = lines.map((l) => ({ lineId: l.id, orderedQty: l.quantity, unitPriceMinor: l.unitPriceMinor, receivedQty: receivedQty(l.id) }));
+  const receivedMinor = matchLines.reduce((s, l) => s + l.receivedQty * l.unitPriceMinor, 0);
+  const anyReceived = matchLines.some((l) => l.receivedQty > 0);
+  const allReceived = matchLines.length > 0 && matchLines.every((l) => l.receivedQty >= l.orderedQty);
+  let status = request.status;
+  let match = null;
+  if (anyReceived && ['ORDERED', 'PARTIALLY_RECEIVED'].includes(request.status)) {
+    status = transition(request.status, allReceived ? 'RECEIVE_ALL' : 'RECEIVE_PARTIAL');
+    if (allReceived) {
+      match = threeWayMatch({ approvedTotalMinor: request.approvedTotalMinor ?? request.totalMinor, poTotalMinor: po.totalMinor, lines: matchLines, toleranceBps: toleranceBps(call) });
+      if (match.passed) status = transition(status, 'CLOSE');
+    }
+  }
+  const matchResult = match ? { passed: match.passed, checks: match.checks.map((c) => ({ name: c.name, passed: c.passed })), at: call.now.toISOString() } : undefined;
+  return { lines, receipts, receivedQty, receivedMinor, status, match, matchResult };
+}
+
+/**
+ * Bring the request row in line with its receipts (status, received value,
+ * match result). Retries the optimistic update with a fresh read, because the
+ * receipts, not the row, decide the answer. Used by recordReceipt and by the
+ * repair job (a crash after a receipt insert leaves the row behind).
+ * @returns {Promise<null|{request:object, state:object, from:string}>} null when nothing changed
+ */
+export async function settleReceipts(call, requestId) {
+  for (let i = 0; i < 5; i += 1) {
+    const request = await call.repos.requests.getById(requestId);
+    if (!request || !['ORDERED', 'PARTIALLY_RECEIVED'].includes(request.status)) return null;
+    const po = await call.repos.purchaseOrders.getByRequest(request.id);
+    if (!po) return null;
+    const state = await receiptState(call, request, po);
+    if (state.status === request.status && state.receivedMinor === request.receivedMinor) return null;
+    const saved = await call.repos.requests.update(request.id, request.version, {
+      status: state.status, receivedMinor: state.receivedMinor, matchResult: state.matchResult,
+    }, call.now);
+    if (saved) return { request, state, from: request.status, po };
+  }
+  return null;
 }
 
 /**
@@ -81,44 +164,44 @@ export async function recordReceipt(call, input) {
   requirePerson(call, 'record a receipt');
   const request = await loadVisibleRequest(call, input);
   await requireBuyer(call, request, 'record a receipt');
+  requireNotRequester(call, request, 'record what was received');
   if (!['ORDERED', 'PARTIALLY_RECEIVED'].includes(request.status)) {
     throw fail('INVALID_TRANSITION', `Receipts need an ordered request; ${request.requestNo} is ${request.status}.`, { request });
   }
-  const po = await call.repos.purchaseOrders.getByRequest(request.id);
+  const po = await requirePo(call, request);
   if (po.issuedBy === call.ctx.accountId && call.cfg.roles.allowPoCreatorReceipt !== true) {
     throw fail('FORBIDDEN', `You created ${po.poNo}, so someone else must record what was received.`, { request });
   }
   if (!Number.isInteger(input.lineNo)) throw fail('VALIDATION', 'lineNo: must be a whole number.');
-  const lines = await call.repos.lines.listByRequest(request.id);
-  const line = lines.find((l) => l.lineNo === input.lineNo);
+  const before = await receiptState(call, request, po);
+  const line = before.lines.find((l) => l.lineNo === input.lineNo);
   if (!line) throw fail('VALIDATION', `lineNo: ${request.requestNo} has no line ${input.lineNo}.`, { request });
-  const receipts = await call.repos.receipts.listByPo(po.id);
-  const receivedQty = (lineId) => receipts.filter((r) => r.lineId === lineId).reduce((s, r) => s + r.quantity, 0);
-  const check = validateReceipt({ orderedQty: line.quantity, alreadyReceivedQty: receivedQty(line.id), newQty: input.quantity });
+  const check = validateReceipt({ orderedQty: line.quantity, alreadyReceivedQty: before.receivedQty(line.id), newQty: input.quantity });
   if (!check.ok) throw fail(check.code, check.message, { request });
 
-  // Work out the new totals in memory.
-  const matchLines = lines.map((l) => ({
-    lineId: l.id, orderedQty: l.quantity, unitPriceMinor: l.unitPriceMinor,
-    receivedQty: receivedQty(l.id) + (l.id === line.id ? input.quantity : 0),
-  }));
-  const receivedMinor = matchLines.reduce((s, l) => s + l.receivedQty * l.unitPriceMinor, 0);
-  const allReceived = matchLines.every((l) => l.receivedQty === l.orderedQty);
-  let status = transition(request.status, allReceived ? 'RECEIVE_ALL' : 'RECEIVE_PARTIAL');
-  let match = null;
-  if (allReceived) {
-    match = threeWayMatch({ approvedTotalMinor: request.approvedTotalMinor ?? request.totalMinor, poTotalMinor: po.totalMinor, lines: matchLines, toleranceBps: toleranceBps(call) });
-    if (match.passed) status = transition(status, 'CLOSE');
+  // 1. The receipt row first: it is the fact that something arrived.
+  const receipt = { id: call.repos.newId(), poId: po.id, lineId: line.id, quantity: input.quantity, receivedAt: call.now, receivedBy: call.ctx.accountId };
+  await call.repos.receipts.insert(receipt);
+  // A parallel receipt for the same line may have slipped in between our check and insert:
+  // re-check from the table and take ours back if together they over-receive.
+  const after = await call.repos.receipts.listByPo(po.id);
+  const lineTotalQty = after.filter((r) => r.lineId === line.id).reduce((s, r) => s + r.quantity, 0);
+  if (lineTotalQty > line.quantity) {
+    await call.repos.receipts.delete(receipt.id);
+    throw fail('VALIDATION', `quantity: line ${line.lineNo} would receive ${lineTotalQty} of ${line.quantity} ordered. Someone recorded a receipt at the same time; re-read and try again.`, { request });
   }
-  const matchResult = match ? { passed: match.passed, checks: match.checks.map((c) => ({ name: c.name, passed: c.passed })), at: call.now.toISOString() } : undefined;
-  if (!(await call.repos.requests.update(request.id, request.version, { status, receivedMinor, matchResult }, call.now))) throw conflict(request);
-  await call.repos.receipts.insert({ id: call.repos.newId(), poId: po.id, lineId: line.id, quantity: input.quantity, receivedAt: call.now, receivedBy: call.ctx.accountId });
+  // 2. Commit point: re-derive the request's state from the receipts table.
+  const settled = await settleReceipts(call, request.id);
+  const fresh = await call.repos.requests.getById(request.id);
+  const state = settled?.state ?? await receiptState(call, fresh, po);
+  const status = fresh.status;
 
-  await call.audit({ request, eventType: 'RECEIPT_RECORDED', writeCall: true, payload: { poNo: po.poNo, lineNo: line.lineNo, quantity: input.quantity, received: call.dec(receivedMinor), status } });
+  await call.audit({ request, eventType: 'RECEIPT_RECORDED', writeCall: true, payload: { poNo: po.poNo, lineNo: line.lineNo, quantity: input.quantity, received: call.dec(state.receivedMinor), status } });
   const jira = [{ kind: 'label' }];
-  if (match?.passed) {
-    await call.audit({ request, eventType: 'REQUEST_CLOSED', payload: { receivedValue: call.dec(receivedMinor), match: matchResult } });
-  } else if (match) {
+  const matchResult = settled?.state.matchResult ?? null;
+  if (settled && matchResult?.passed) {
+    await call.audit({ request, eventType: 'REQUEST_CLOSED', payload: { receivedValue: call.dec(state.receivedMinor), match: matchResult } });
+  } else if (settled && matchResult) {
     await call.audit({ request, eventType: 'MATCH_VARIANCE', payload: { match: matchResult } });
     jira.push({ kind: 'comment', text: `${request.requestNo}: the three-way match found a variance. Finance must review and accept it.` });
   }
@@ -126,12 +209,12 @@ export async function recordReceipt(call, input) {
   return {
     requestNo: request.requestNo,
     status,
-    version: request.version + 1,
+    version: fresh.version,
     currency: call.cfg.currency,
-    line: { lineNo: line.lineNo, ordered: line.quantity, received: receivedQty(line.id) + input.quantity },
-    receivedTotal: call.dec(receivedMinor),
+    line: { lineNo: line.lineNo, ordered: line.quantity, received: state.receivedQty(line.id) },
+    receivedTotal: call.dec(state.receivedMinor),
     orderedTotal: call.dec(po.totalMinor),
-    match: matchResult ?? null,
+    match: matchResult ?? fresh.matchResult ?? null,
   };
 }
 
@@ -140,7 +223,8 @@ export async function acceptVariance(call, input) {
   requirePerson(call, 'accept a variance');
   const request = await loadVisibleRequest(call, input);
   const roles = await call.roles();
-  if (!roles.isFinance && !roles.isAdmin) throw fail('FORBIDDEN', 'Only Finance or a Jira admin can accept a variance.', { request });
+  if (!isFinanceFor(roles, request) && !roles.isAdmin) throw fail('FORBIDDEN', 'Only Finance or a Jira admin can accept a variance.', { request });
+  requireNotRequester(call, request, 'accept the variance');
   if (request.status !== 'RECEIVED') {
     throw fail('INVALID_TRANSITION', `Only a RECEIVED request with a match variance can be accepted; ${request.requestNo} is ${request.status}.`, { request });
   }

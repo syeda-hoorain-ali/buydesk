@@ -6,6 +6,7 @@ import {
   LIMITS, canTransition, transition, validateDate, validateQuantity, validateString, validateUnitPrice,
 } from '../domain/index.js';
 import { loadVisibleRequest, requireRequester } from './access.js';
+import { isFinanceFor } from './call.js';
 import { budgetView } from './budget.js';
 import { findCostCenter, resolveCostCenter } from './costCenters.js';
 import { fail } from './errors.js';
@@ -87,6 +88,8 @@ export async function draftRequest(call, input) {
   }
   const costCenter = await resolveCostCenter(call, input.costCenter);
 
+  // The request number is only taken after the clientRequestId check above,
+  // so a plain retry does not burn a number.
   const request = {
     id: call.repos.newId(),
     requestNo: formatRequestNo(await call.repos.counters.next('request')),
@@ -107,15 +110,20 @@ export async function draftRequest(call, input) {
   const lines = [{ ...line, id: call.repos.newId(), requestId: request.id, lineNo: 1 }];
   const evaluation = await evaluateRequest(call, { request, lines, quoteCount: 0, costCenter });
 
+  // Child rows FIRST, the request row LAST: the moment the request row exists
+  // (and a parallel retry with the same clientRequestId can find it), its
+  // line is already there, so nobody ever sees a request with no lines and a
+  // total of 0. A crash in between only leaves an orphan line nobody reads.
+  await call.repos.lines.insert(lines[0]);
   try {
     await call.repos.requests.insert({ ...request, totalMinor: evaluation.totalMinor, policySnapshot: evaluation.snapshot });
   } catch (err) {
-    // A parallel retry with the same clientRequestId won the race: return its draft.
+    // A parallel retry with the same clientRequestId won the race: drop our line, return its draft.
     const winner = clientRequestId ? await call.repos.requests.getByClientRequestId(clientRequestId) : null;
+    await call.repos.lines.deleteByRequestIds([request.id]);
     if (winner) return existingDraft(call, winner);
     throw err;
   }
-  await call.repos.lines.insert(lines[0]);
   await call.audit({
     request,
     eventType: 'DRAFT_CREATED',
@@ -134,17 +142,53 @@ export async function draftRequest(call, input) {
   });
 }
 
-/** addRequestLine {requestNo, description, quantity, unitPrice, vendor?, category?, expectedVersion?}. */
+/** The answer for a repeated add-request-line call: the request as it is now, nothing added. */
+async function existingLine(call, request, line) {
+  const fresh = await call.repos.requests.getById(request.id);
+  return {
+    requestNo: fresh.requestNo,
+    issueKey: fresh.issueKey,
+    status: fresh.status,
+    version: fresh.version,
+    total: call.dec(fresh.totalMinor),
+    currency: call.cfg.currency,
+    lineNo: line.lineNo,
+    duplicate: true,
+    warnings: [{ rule: 'DUPLICATE_CLIENT_REQUEST_ID', message: `This clientRequestId already added line ${line.lineNo}; nothing new was added.` }],
+  };
+}
+
+/**
+ * addRequestLine {requestNo, description, quantity, unitPrice, vendor?, category?, expectedVersion?, clientRequestId?}.
+ * With a clientRequestId the call is idempotent (FR-27): a retry returns the
+ * line the first call added instead of adding it twice.
+ */
 export async function addRequestLine(call, input) {
   const request = await loadVisibleRequest(call, input);
   const line = cleanLine(call, input);
-  return applyEdit(call, request, {
-    expectedVersion: input.expectedVersion,
-    lineInserts: [line],
-    eventType: 'LINE_ADDED',
-    auditPayload: { description: line.description, quantity: line.quantity, unitPrice: call.dec(line.unitPriceMinor), vendor: line.vendor },
-    reason: 'line added',
-  });
+  const clientRequestId = validateString('clientRequestId', input.clientRequestId, { max: 128, required: false }) ?? null;
+  if (clientRequestId) {
+    requireRequester(call, request, 'change');
+    const existing = await call.repos.lines.getByClientRequestId(request.id, clientRequestId);
+    if (existing) return existingLine(call, request, existing);
+  }
+  try {
+    return await applyEdit(call, request, {
+      expectedVersion: input.expectedVersion,
+      lineInserts: [{ ...line, clientRequestId }],
+      eventType: 'LINE_ADDED',
+      auditPayload: { description: line.description, quantity: line.quantity, unitPrice: call.dec(line.unitPriceMinor), vendor: line.vendor, clientRequestId },
+      reason: 'line added',
+    });
+  } catch (err) {
+    // A parallel retry with the same clientRequestId got there first (CONFLICT
+    // on the version, or the unique key on the line): answer like a replay.
+    if (clientRequestId) {
+      const winner = await call.repos.lines.getByClientRequestId(request.id, clientRequestId);
+      if (winner) return existingLine(call, request, winner);
+    }
+    throw err;
+  }
 }
 
 /** removeLine {requestNo, lineNo, expectedVersion?}. */
@@ -216,16 +260,41 @@ export async function updateRequest(call, input) {
     header,
     ...plan,
     eventType: 'REQUEST_UPDATED',
-    auditPayload: { changed, fields: f },
+    // Only the CLEANED values go into the audit trail, never the raw caller
+    // object (which could carry anything, of any size).
+    auditPayload: { changed, fields: cleanedEditForAudit(call, header, plan, f.costCenter) },
     reason: `edited ${changed.join(', ')}`,
   });
+}
+
+/** Bounded audit view of an edit: validated header values and line changes only. */
+function cleanedEditForAudit(call, header, plan, costCenterText) {
+  const cut = (v) => (typeof v === 'string' && v.length > 200 ? `${v.slice(0, 200)}...` : v);
+  const out = {};
+  for (const [k, v] of Object.entries(header)) {
+    if (k === 'costCenterId') out.costCenter = cut(String(costCenterText).toUpperCase());
+    else out[k] = cut(v);
+  }
+  const lineView = (fields) => {
+    const view = {};
+    for (const [k, v] of Object.entries(fields)) {
+      if (k === 'unitPriceMinor') view.unitPrice = call.dec(v);
+      else if (['quantity', 'vendor', 'description', 'category'].includes(k)) view[k] = cut(v);
+    }
+    return view;
+  };
+  if (plan.lineUpdates.length) out.lineUpdates = plan.lineUpdates.slice(0, 50).map((u) => ({ lineNo: u.lineNo, ...lineView(u.fields) }));
+  if (plan.lineInserts.length) out.lineInserts = plan.lineInserts.slice(0, 50).map(lineView);
+  if (plan.lineDeletes.length) out.lineDeletes = plan.lineDeletes.slice(0, 50);
+  return out;
 }
 
 /**
  * cancelRequest {requestNo, reason?}.
  * DRAFT: the requester cancels. PENDING_APPROVAL / CHANGES_REQUESTED: the
- * requester withdraws. APPROVED / ORDERED: Finance or an admin, with a reason
- * (spec 8.3); the commitment is released because CANCELLED no longer counts.
+ * requester withdraws. APPROVED / ORDERED: Finance (global, or this cost
+ * center's finance account) or an admin, and `reason` is REQUIRED (spec 8.3);
+ * the commitment is released because CANCELLED no longer counts.
  */
 export async function cancelRequest(call, input) {
   const request = await loadVisibleRequest(call, input);
@@ -238,7 +307,7 @@ export async function cancelRequest(call, input) {
 
   if (event === 'CANCEL_AFTER_APPROVAL') {
     const roles = await call.roles();
-    if (!roles.isFinance && !roles.isAdmin) throw fail('FORBIDDEN', 'Only Finance or a Jira admin can cancel an approved request.', { request });
+    if (!isFinanceFor(roles, request) && !roles.isAdmin) throw fail('FORBIDDEN', 'Only Finance or a Jira admin can cancel an approved request.', { request });
     if (!reason) throw fail('VALIDATION', 'reason: is required to cancel an approved request.', { request });
   } else {
     requireRequester(call, request, 'cancel');

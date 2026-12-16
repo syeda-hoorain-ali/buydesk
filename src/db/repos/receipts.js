@@ -27,6 +27,11 @@ export function createReceiptsRepo(db) {
       );
     },
 
+    /** Take back one receipt (only used right after inserting it, when a parallel receipt over-received). */
+    async delete(id) {
+      await db.exec('DELETE FROM receipts WHERE id = ?', [id]);
+    },
+
     async deleteByPoIds(ids) {
       if (ids.length === 0) return;
       await db.exec(`DELETE FROM receipts WHERE po_id IN (${placeholders(ids.length)})`, ids);
