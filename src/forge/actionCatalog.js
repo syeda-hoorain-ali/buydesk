@@ -145,5 +145,18 @@ export const ACTIONS = [
   },
 ];
 
+/**
+ * MCP twins: every `mcp: true` action is registered a second time under
+ * "<key>-mcp" with its own handler that hard-codes source 'mcp'. The Rovo agent
+ * uses the plain keys; the rovo:mcp module lists only the twins. This way the
+ * invocation source never depends on anything the caller sends.
+ */
+export const MCP_ACTIONS = ACTIONS.filter((a) => a.mcp).map((a) => ({
+  ...a,
+  key: `${a.key}-mcp`,
+  method: `${a.method}Mcp`,
+  name: `${a.name} (MCP)`,
+}));
+
 /** Keys exposed through the rovo:mcp module (read and prepare only). */
-export const MCP_TOOL_KEYS = ACTIONS.filter((a) => a.mcp).map((a) => a.key);
+export const MCP_TOOL_KEYS = MCP_ACTIONS.map((a) => a.key);

@@ -52,13 +52,13 @@ modules:
     - key: buydesk-mcp
       name: BuyDesk
       tools:
-        - get-budget-status
-        - check-policy
-        - draft-request
-        - add-request-line
-        - compare-quotes
-        - get-request-status
-        - list-my-approvals
+        - get-budget-status-mcp
+        - check-policy-mcp
+        - draft-request-mcp
+        - add-request-line-mcp
+        - compare-quotes-mcp
+        - get-request-status-mcp
+        - list-my-approvals-mcp
   action:
     - key: get-budget-status
       name: "Get budget status"
@@ -351,6 +351,162 @@ modules:
           type: integer
           required: true
           description: "Quantity received now."
+    - key: get-budget-status-mcp
+      name: "Get budget status (MCP)"
+      function: getBudgetStatusMcp
+      actionVerb: GET
+      description: "Returns budget, spent, committed and remaining for a cost center and period."
+      inputs:
+        costCenter:
+          title: "costCenter"
+          type: string
+          required: false
+          description: "Cost center code or name. Omit to use the caller default."
+        period:
+          title: "period"
+          type: string
+          required: false
+          description: "Period such as 2027-Q1 or 2027-02. Omit for the current period."
+    - key: check-policy-mcp
+      name: "Check purchase policy (MCP)"
+      function: checkPolicyMcp
+      actionVerb: GET
+      description: "Shows approval steps, quotes needed and warnings for an amount. Writes nothing."
+      inputs:
+        costCenter:
+          title: "costCenter"
+          type: string
+          required: true
+          description: "Cost center code or name."
+        totalAmount:
+          title: "totalAmount"
+          type: number
+          required: true
+          description: "Total amount in the install currency."
+        category:
+          title: "category"
+          type: string
+          required: false
+          description: "Optional category such as Software or Hardware."
+        quoteCount:
+          title: "quoteCount"
+          type: integer
+          required: false
+          description: "Quotes already collected."
+    - key: draft-request-mcp
+      name: "Draft purchase request (MCP)"
+      function: draftRequestMcp
+      actionVerb: CREATE
+      description: "Creates a draft purchase request and Jira work item. Returns total, policy result and budget impact."
+      inputs:
+        title:
+          title: "title"
+          type: string
+          required: true
+          description: "Short name of what is being bought."
+        description:
+          title: "description"
+          type: string
+          required: true
+          description: "What is needed and why, including any business justification."
+        quantity:
+          title: "quantity"
+          type: integer
+          required: true
+          description: "Number of units."
+        unitPrice:
+          title: "unitPrice"
+          type: number
+          required: true
+          description: "Price per unit in the install currency."
+        needBy:
+          title: "needBy"
+          type: string
+          required: true
+          description: "Need-by date as YYYY-MM-DD."
+        vendor:
+          title: "vendor"
+          type: string
+          required: false
+          description: "Preferred vendor, if any."
+        costCenter:
+          title: "costCenter"
+          type: string
+          required: false
+          description: "Cost center code or name. Omit to use the requester default."
+        category:
+          title: "category"
+          type: string
+          required: false
+          description: "Optional category such as Software or Hardware."
+        clientRequestId:
+          title: "clientRequestId"
+          type: string
+          required: false
+          description: "Caller-chosen id; sending it again returns the same draft."
+        clientLabel:
+          title: "clientLabel"
+          type: string
+          required: false
+          description: "Name of the calling client, for example Claude Code. Informational only."
+    - key: add-request-line-mcp
+      name: "Add request line (MCP)"
+      function: addRequestLineMcp
+      actionVerb: UPDATE
+      description: "Adds another line to a draft purchase request and returns updated totals and policy."
+      inputs:
+        requestNo:
+          title: "requestNo"
+          type: string
+          required: true
+          description: "Request number such as BD-0001."
+        description:
+          title: "description"
+          type: string
+          required: true
+          description: "Line description."
+        quantity:
+          title: "quantity"
+          type: integer
+          required: true
+          description: "Number of units."
+        unitPrice:
+          title: "unitPrice"
+          type: number
+          required: true
+          description: "Price per unit."
+        vendor:
+          title: "vendor"
+          type: string
+          required: false
+          description: "Vendor for this line."
+    - key: compare-quotes-mcp
+      name: "Compare quotes (MCP)"
+      function: compareQuotesMcp
+      actionVerb: GET
+      description: "Ranks the quotes on a request, flags delivery and validity problems, and explains the result."
+      inputs:
+        requestNo:
+          title: "requestNo"
+          type: string
+          required: true
+          description: "Request number."
+    - key: get-request-status-mcp
+      name: "Get request status (MCP)"
+      function: getRequestStatusMcp
+      actionVerb: GET
+      description: "Returns lines, totals, quotes, approval steps, policy result and budget impact for a request."
+      inputs:
+        requestNo:
+          title: "requestNo"
+          type: string
+          required: true
+          description: "Request number."
+    - key: list-my-approvals-mcp
+      name: "List my approvals (MCP)"
+      function: listMyApprovalsMcp
+      actionVerb: GET
+      description: "Lists the approval steps that are open for the calling user."
   jira:issuePanel:
     - key: buydesk-panel
       title: BuyDesk
@@ -415,6 +571,20 @@ modules:
       handler: forge/index.createPurchaseOrder
     - key: recordReceipt
       handler: forge/index.recordReceipt
+    - key: getBudgetStatusMcp
+      handler: forge/index.getBudgetStatusMcp
+    - key: checkPolicyMcp
+      handler: forge/index.checkPolicyMcp
+    - key: draftRequestMcp
+      handler: forge/index.draftRequestMcp
+    - key: addRequestLineMcp
+      handler: forge/index.addRequestLineMcp
+    - key: compareQuotesMcp
+      handler: forge/index.compareQuotesMcp
+    - key: getRequestStatusMcp
+      handler: forge/index.getRequestStatusMcp
+    - key: listMyApprovalsMcp
+      handler: forge/index.listMyApprovalsMcp
     - key: resolver
       handler: forge/index.resolver
     - key: migrate-fn

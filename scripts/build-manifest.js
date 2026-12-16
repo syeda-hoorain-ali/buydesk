@@ -5,7 +5,7 @@
  * Then ALWAYS run `forge lint`. The output is committed.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
-import { ACTIONS, MCP_TOOL_KEYS } from '../src/forge/actionCatalog.js';
+import { ACTIONS, MCP_ACTIONS, MCP_TOOL_KEYS } from '../src/forge/actionCatalog.js';
 
 // Keep the app id from the existing manifest: it is the registered identity.
 const existing = readFileSync(new URL('../manifest.yml', import.meta.url), 'utf8');
@@ -14,7 +14,7 @@ const appId = existing.match(/id:\s*(ari:cloud:ecosystem::app\/[0-9a-f-]+)/)[1];
 /** Quote a YAML string safely. JSON strings are valid YAML. */
 const q = (v) => JSON.stringify(v);
 
-const actionYaml = ACTIONS.map((a) => {
+const actionYaml = [...ACTIONS, ...MCP_ACTIONS].map((a) => {
   const inputs = Object.entries(a.inputs).map(([name, d]) =>
     `        ${name}:\n          title: ${q(name)}\n          type: ${d.type}\n          required: ${d.required}\n          description: ${q(d.description)}`);
   return [
@@ -23,13 +23,13 @@ const actionYaml = ACTIONS.map((a) => {
     `      function: ${a.method}`,
     `      actionVerb: ${a.verb}`,
     `      description: ${q(a.description)}`,
-    a.method === 'listMyApprovals' ? null : '      inputs:',
-    ...(a.method === 'listMyApprovals' ? [] : inputs),
+    inputs.length ? '      inputs:' : null,
+    ...inputs,
   ].filter(Boolean).join('\n');
 }).join('\n');
 
 const functionYaml = [
-  ...ACTIONS.map((a) => `    - key: ${a.method}\n      handler: forge/index.${a.method}`),
+  ...[...ACTIONS, ...MCP_ACTIONS].map((a) => `    - key: ${a.method}\n      handler: forge/index.${a.method}`),
   '    - key: resolver\n      handler: forge/index.resolver',
   '    - key: migrate-fn\n      handler: forge/index.migrate',
   '    - key: remind-fn\n      handler: forge/index.remind',
