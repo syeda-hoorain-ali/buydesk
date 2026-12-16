@@ -43,7 +43,7 @@ export function createRepos(db, opts = {}) {
     purchaseOrders: createPurchaseOrdersRepo(db),
     receipts: createReceiptsRepo(db),
     counters,
-    audit: createAuditRepo(db, counters, newId),
+    audit: createAuditRepo(db, newId),
     outbox: createOutboxRepo(db),
   };
 }

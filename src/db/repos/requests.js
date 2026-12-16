@@ -6,7 +6,7 @@
  * by one. `update()` returns false when nothing matched, which the service
  * turns into a CONFLICT error ("someone changed this request, re-read it").
  */
-import { fromDbDate, fromDbTime, num, parseJson, toDbTime } from '../port.js';
+import { fromDbDate, fromDbTime, num, parseJson, startOfDay, startOfNextDay, toDbTime } from '../port.js';
 import { buildSet, jsonOrNull, placeholders } from './helpers.js';
 
 /** camelCase field -> column, for the fields an update may change. */
@@ -62,9 +62,6 @@ export function fromRow(r) {
   };
 }
 
-/** Upper bound for a date range: anything on `date` sorts below 'date 99'. */
-const endOf = (date) => `${date} 99`;
-
 export function createRequestsRepo(db) {
   const one = async (where, params) => {
     const rows = await db.query(`SELECT * FROM requests WHERE ${where}`, params);
@@ -111,20 +108,45 @@ export function createRequestsRepo(db) {
 
     /**
      * Requests of one cost center (or all when costCenterId is null) whose
-     * submit date falls in [fromDate, toDate], inclusive. Used by the budget
-     * maths: a request counts against the period of its submit date (spec 5).
+     * submit date falls in [fromDate, toDate], both days inclusive. Used by the
+     * budget maths: a request counts against the period of its submit date
+     * (spec 5). The SQL range is half-open, `>= fromDate 00:00` and
+     * `< (toDate + 1 day) 00:00`, so every bound is a valid DATETIME on MySQL.
      */
     async listSubmittedBetween(costCenterId, fromDate, toDate) {
+      const range = [startOfDay(fromDate), startOfNextDay(toDate)];
       const rows = costCenterId
-        ? await db.query('SELECT * FROM requests WHERE cost_center_id = ? AND submitted_at >= ? AND submitted_at < ?', [costCenterId, `${fromDate} 00:00:00.000`, endOf(toDate)])
-        : await db.query('SELECT * FROM requests WHERE submitted_at >= ? AND submitted_at < ?', [`${fromDate} 00:00:00.000`, endOf(toDate)]);
+        ? await db.query('SELECT * FROM requests WHERE cost_center_id = ? AND submitted_at >= ? AND submitted_at < ?', [costCenterId, ...range])
+        : await db.query('SELECT * FROM requests WHERE submitted_at >= ? AND submitted_at < ?', range);
       return rows.map(fromRow);
     },
 
     /**
+     * Store the Jira work item key, but only if no key is stored yet. No
+     * version bump: saving the key must never make a person's edit fail with
+     * CONFLICT, and "only when still NULL" already stops two writers from
+     * overwriting each other.
+     * @returns {Promise<boolean>} true when this call stored the key
+     */
+    async setIssueKeyIfMissing(id, issueKey, now = new Date()) {
+      const result = await db.exec(
+        'UPDATE requests SET issue_key = ?, updated_at = ? WHERE id = ? AND issue_key IS NULL',
+        [String(issueKey).toUpperCase(), toDbTime(now), id],
+      );
+      return result.affectedRows === 1;
+    },
+
+    /** How many requests use a cost center (a used cost center cannot be removed). */
+    async countByCostCenter(costCenterId) {
+      const rows = await db.query('SELECT COUNT(*) AS n FROM requests WHERE cost_center_id = ?', [costCenterId]);
+      return num(rows[0].n);
+    },
+
+    /**
      * Filtered list for the requests table (FR-32). Every filter is optional.
-     * @param {{status?:string, costCenterId?:string, requesterAccountId?:string, source?:string,
-     *          from?:string, to?:string, ids?:string[], limit?:number}} f
+     * @param {{status?:string, costCenterId?:string, costCenterIds?:string[], requesterAccountId?:string,
+     *          source?:string, from?:string, to?:string, ids?:string[], updatedBefore?:Date|string,
+     *          limit?:number}} f   from/to are 'YYYY-MM-DD', both inclusive
      */
     async list(f = {}) {
       const where = [];
@@ -137,8 +159,14 @@ export function createRequestsRepo(db) {
       if (f.costCenterId) add('cost_center_id = ?', f.costCenterId);
       if (f.requesterAccountId) add('requester_account_id = ?', f.requesterAccountId);
       if (f.source) add('source = ?', f.source);
-      if (f.from) add('created_at >= ?', `${f.from} 00:00:00.000`);
-      if (f.to) add('created_at < ?', endOf(f.to));
+      if (f.costCenterIds) {
+        if (f.costCenterIds.length === 0) return [];
+        add(`cost_center_id IN (${placeholders(f.costCenterIds.length)})`, ...f.costCenterIds);
+      }
+      // Half-open range: valid DATETIME literals on MySQL as well as SQLite.
+      if (f.from) add('created_at >= ?', startOfDay(f.from));
+      if (f.to) add('created_at < ?', startOfNextDay(f.to));
+      if (f.updatedBefore) add('updated_at < ?', toDbTime(f.updatedBefore));
       if (f.ids) {
         if (f.ids.length === 0) return [];
         add(`id IN (${placeholders(f.ids.length)})`, ...f.ids);

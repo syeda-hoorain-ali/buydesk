@@ -89,6 +89,7 @@ export const SQLITE_SCHEMA = [
       unit_price_minor INTEGER NOT NULL,
       vendor TEXT NULL,
       category TEXT NULL,
+      client_request_id TEXT NULL,
       UNIQUE (request_id, line_no)
     )`,
   },
@@ -195,4 +196,8 @@ export const SQLITE_SCHEMA = [
     )`,
   },
   { name: 'v001_ix_outbox_status_next', sql: 'CREATE INDEX IF NOT EXISTS ix_outbox_status_next ON outbox (status, next_attempt_at)' },
+  // v002 (MySQL adds the column with ALTER TABLE; here it is already in the CREATE above,
+  // because SQLite has no "ADD COLUMN IF NOT EXISTS" and test databases are always fresh).
+  { name: 'v002_uq_lines_client_request_id', sql: 'CREATE UNIQUE INDEX IF NOT EXISTS uq_lines_client_request_id ON request_lines (request_id, client_request_id)' },
+  { name: 'v002_ix_requests_status_updated', sql: 'CREATE INDEX IF NOT EXISTS ix_requests_status_updated ON requests (status, updated_at)' },
 ];

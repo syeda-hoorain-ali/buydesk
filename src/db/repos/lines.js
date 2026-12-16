@@ -23,6 +23,7 @@ function fromRow(r) {
     unitPriceMinor: num(r.unit_price_minor),
     vendor: r.vendor ?? null,
     category: r.category ?? null,
+    clientRequestId: r.client_request_id ?? null,
   };
 }
 
@@ -33,10 +34,21 @@ export function createLinesRepo(db) {
       return rows.map(fromRow);
     },
 
+    /**
+     * The line an add-request-line call with this clientRequestId created
+     * (FR-27 idempotency), or null.
+     */
+    async getByClientRequestId(requestId, clientRequestId) {
+      const rows = await db.query('SELECT * FROM request_lines WHERE request_id = ? AND client_request_id = ?', [requestId, clientRequestId]);
+      return rows.length ? fromRow(rows[0]) : null;
+    },
+
+    /** Insert a line. Throws on a duplicate (request, line number) or (request, clientRequestId). */
     async insert(l) {
       await db.exec(
-        'INSERT INTO request_lines (id, request_id, line_no, description, quantity, unit_price_minor, vendor, category) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        [l.id, l.requestId, l.lineNo, l.description, l.quantity, l.unitPriceMinor, l.vendor ?? null, l.category ?? null],
+        `INSERT INTO request_lines (id, request_id, line_no, description, quantity, unit_price_minor, vendor, category, client_request_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [l.id, l.requestId, l.lineNo, l.description, l.quantity, l.unitPriceMinor, l.vendor ?? null, l.category ?? null, l.clientRequestId ?? null],
       );
     },
 

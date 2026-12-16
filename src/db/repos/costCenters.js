@@ -61,6 +61,15 @@ export function createCostCentersRepo(db) {
       }
     },
 
+    /**
+     * Remove one cost center and its group mapping. The service only calls
+     * this when no request references the cost center.
+     */
+    async delete(id) {
+      await db.exec('DELETE FROM cost_center_groups WHERE cost_center_id = ?', [id]);
+      await db.exec('DELETE FROM cost_centers WHERE id = ?', [id]);
+    },
+
     /** Remove the demo cost centers and their group mappings (seed removal). */
     async deleteDemo() {
       const rows = await db.query('SELECT id FROM cost_centers WHERE is_demo = 1', []);

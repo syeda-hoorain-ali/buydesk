@@ -2,7 +2,7 @@
  * Budgets: one amount per cost center and period (unique on cost center +
  * period start).
  */
-import { fromDbDate, num } from '../port.js';
+import { fromDbDate, isDuplicateKeyError, num } from '../port.js';
 
 function fromRow(r) {
   return {
@@ -32,18 +32,51 @@ export function createBudgetsRepo(db) {
       return rows.map(fromRow);
     },
 
-    /** Insert, or change the amount when the period already has a budget. */
+    /**
+     * The newest budget of a cost center whose period starts on or before
+     * `periodStart` (used to carry a budget forward into a period that has
+     * none yet). null when the cost center never had a budget.
+     */
+    async getLatestOnOrBefore(costCenterId, periodStart) {
+      const rows = await db.query(
+        'SELECT * FROM budgets WHERE cost_center_id = ? AND period_start <= ? ORDER BY period_start DESC LIMIT 1',
+        [costCenterId, periodStart],
+      );
+      return rows.length ? fromRow(rows[0]) : null;
+    },
+
+    /**
+     * Insert, or change the amount when the period already has a budget.
+     *
+     * Why SELECT first instead of "UPDATE, and INSERT when 0 rows changed"?
+     * On MySQL/TiDB `affectedRows` of an UPDATE counts rows whose values really
+     * CHANGED, so re-saving the same amount reports 0 and the follow-up INSERT
+     * would hit the unique key. We look first, and if a parallel writer inserts
+     * between our SELECT and INSERT we fall back to an UPDATE.
+     */
     async upsert(b) {
-      const updated = await db.exec(
+      const update = () => db.exec(
         'UPDATE budgets SET amount_minor = ?, period_end = ? WHERE cost_center_id = ? AND period_start = ?',
         [b.amountMinor, b.periodEnd, b.costCenterId, b.periodStart],
       );
-      if (updated.affectedRows === 0) {
+      if (await this.get(b.costCenterId, b.periodStart)) {
+        await update();
+        return;
+      }
+      try {
         await db.exec(
           'INSERT INTO budgets (id, cost_center_id, period_start, period_end, amount_minor, is_demo) VALUES (?, ?, ?, ?, ?, ?)',
           [b.id, b.costCenterId, b.periodStart, b.periodEnd, b.amountMinor, b.isDemo ? 1 : 0],
         );
+      } catch (err) {
+        if (!isDuplicateKeyError(err)) throw err;
+        await update();
       }
+    },
+
+    /** Remove every budget of one cost center (only used when the cost center itself is removed). */
+    async deleteByCostCenter(costCenterId) {
+      await db.exec('DELETE FROM budgets WHERE cost_center_id = ?', [costCenterId]);
     },
 
     async deleteDemo() {

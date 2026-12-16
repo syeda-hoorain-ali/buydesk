@@ -45,6 +45,21 @@ export function createQuotesRepo(db) {
       );
     },
 
+    /**
+     * Retention (spec 11.4): blank the pasted raw_text of quotes whose request
+     * reached a terminal state (REJECTED, CLOSED, CANCELLED) and was last
+     * changed before `cutoff`. The quote row itself (vendor, totals) stays.
+     * @returns {Promise<number>} quotes cleared
+     */
+    async purgeRawText(cutoff) {
+      const result = await db.exec(
+        `UPDATE quotes SET raw_text = NULL WHERE raw_text IS NOT NULL AND request_id IN (
+           SELECT id FROM requests WHERE status IN ('REJECTED', 'CLOSED', 'CANCELLED') AND updated_at < ?)`,
+        [toDbTime(cutoff)],
+      );
+      return result.affectedRows;
+    },
+
     async deleteByRequestIds(ids) {
       if (ids.length === 0) return;
       await db.exec(`DELETE FROM quotes WHERE request_id IN (${placeholders(ids.length)})`, ids);

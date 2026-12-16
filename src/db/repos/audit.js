@@ -4,12 +4,18 @@
  * delete function, and no UPDATE/DELETE statement against audit_events exists
  * anywhere in the application code.
  *
- * `seq` is a strictly increasing number from the counters table, so events
- * that happen in the same millisecond still have a stable order.
+ * `seq` orders the trail. It is derived from the event time WITHOUT a shared
+ * counter row (a counter would be a hot spot every write call fights over):
+ *   seq = eventTimeMs * 1000 + a small per-process sequence (0..999)
+ * and is never lower than the previous seq handed out by this process, so
+ * events of one invocation keep their order even inside one millisecond.
+ * Two invocations could, very rarely, pick the same value; the UNIQUE key on
+ * seq then rejects the insert and we retry with the next value. The result
+ * stays below 2^53 (ms ~1.8e12 * 1000), so JavaScript numbers hold it exactly.
  * `write_call` = 1 marks the one primary event of a successful write call;
  * the rate limiter counts those rows (no extra state table needed).
  */
-import { fromDbTime, num, parseJson, toDbTime } from '../port.js';
+import { fromDbTime, isDuplicateKeyError, num, parseJson, toDbTime } from '../port.js';
 
 function fromRow(r) {
   return {
@@ -29,12 +35,27 @@ function fromRow(r) {
 
 const clampLimit = (limit, max) => Math.max(1, Math.min(Number(limit) || max, max));
 
+/** Highest seq handed out by this process (module-level: shared by every repo instance). */
+let lastSeq = 0;
+
+/**
+ * Next seq for an event at `at`: time-based, strictly increasing per process.
+ * A random start inside the millisecond makes clashes between two
+ * invocations (two containers) unlikely; the caller retries on a clash.
+ */
+function nextSeq(at) {
+  const base = new Date(at).getTime() * 1000 + Math.floor(Math.random() * 500);
+  lastSeq = Math.max(lastSeq + 1, base);
+  return lastSeq;
+}
+
+const MAX_SEQ_ATTEMPTS = 5;
+
 /**
  * @param {object} db db port
- * @param {{next:Function}} counters counters repo (for seq)
  * @param {()=>string} newId id generator
  */
-export function createAuditRepo(db, counters, newId) {
+export function createAuditRepo(db, newId) {
   return Object.freeze({
     /**
      * Append one event.
@@ -42,17 +63,24 @@ export function createAuditRepo(db, counters, newId) {
      *          clientLabel?:string, eventType:string, writeCall?:boolean, payload?:object}} e
      */
     async append(e) {
-      const seq = await counters.next('audit');
       const id = newId();
-      await db.exec(
-        `INSERT INTO audit_events (id, seq, request_id, request_no, occurred_at, actor_account_id, source, client_label,
-          event_type, write_call, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          id, seq, e.requestId ?? null, e.requestNo ?? null, toDbTime(e.at), e.actorAccountId, e.source,
-          e.clientLabel ?? null, e.eventType, e.writeCall ? 1 : 0, JSON.stringify(e.payload ?? {}),
-        ],
-      );
-      return { id, seq };
+      for (let attempt = 1; ; attempt += 1) {
+        const seq = nextSeq(e.at);
+        try {
+          await db.exec(
+            `INSERT INTO audit_events (id, seq, request_id, request_no, occurred_at, actor_account_id, source, client_label,
+              event_type, write_call, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              id, seq, e.requestId ?? null, e.requestNo ?? null, toDbTime(e.at), e.actorAccountId, e.source,
+              e.clientLabel ?? null, e.eventType, e.writeCall ? 1 : 0, JSON.stringify(e.payload ?? {}),
+            ],
+          );
+          return { id, seq };
+        } catch (err) {
+          // Only a seq clash is retried (the id is a fresh UUID, so it cannot clash).
+          if (!isDuplicateKeyError(err) || attempt >= MAX_SEQ_ATTEMPTS) throw err;
+        }
+      }
     },
 
     /** Events of one request, oldest first; keeps the newest `limit`. */
@@ -61,9 +89,13 @@ export function createAuditRepo(db, counters, newId) {
       return rows.map(fromRow).reverse();
     },
 
-    /** Every event, oldest first, for the CSV export. */
-    async listAll(limit = 50000) {
-      const rows = await db.query(`SELECT * FROM audit_events ORDER BY seq LIMIT ${clampLimit(limit, 50000)}`, []);
+    /**
+     * One page of the whole trail, oldest first, for the CSV export: events
+     * with seq greater than `afterSeq` (keyset paging, so each page is a cheap
+     * index range scan however deep we are).
+     */
+    async listPage(afterSeq = 0, limit = 1000) {
+      const rows = await db.query(`SELECT * FROM audit_events WHERE seq > ? ORDER BY seq LIMIT ${clampLimit(limit, 1000)}`, [Number(afterSeq) || 0]);
       return rows.map(fromRow);
     },
 

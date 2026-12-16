@@ -6,13 +6,15 @@
  * like a request that does not exist, so request numbers cannot be probed.
  */
 import { validateString } from '../domain/index.js';
+import { isFinanceFor } from './call.js';
 import { fail, notFound } from './errors.js';
 
 /** True when the caller may read this request. */
 export async function canRead(call, request) {
   if (request.requesterAccountId === call.ctx.accountId) return true;
   const roles = await call.roles();
-  if (roles.privileged) return true;
+  // Global roles read everything; a cost center's finance account reads that cost center's requests.
+  if (roles.privileged || isFinanceFor(roles, request)) return true;
   const steps = await call.repos.approvalSteps.listByRequest(request.id);
   return steps.some((s) => s.approverId === call.ctx.accountId || s.decidedBy === call.ctx.accountId);
 }
@@ -30,7 +32,8 @@ export async function loadVisibleRequest(call, input) {
   const label = requestNo ? `Request ${requestNo.toUpperCase()}` : `A BuyDesk request for ${issueKey.toUpperCase()}`;
   if (!request || !(await canRead(call, request))) throw notFound(label);
   // In the issue panel, also respect Jira's own browse permission (spec 11.1).
-  if (call.ctx.source === 'panel' && request.issueKey && typeof call.jira.canBrowse === 'function') {
+  // canBrowse is a REQUIRED port method (assertPorts), never feature-detected.
+  if (call.ctx.source === 'panel' && request.issueKey) {
     let browse = false;
     try {
       browse = await call.jira.canBrowse(call.ctx.accountId, request.issueKey);
@@ -49,9 +52,19 @@ export function requireRequester(call, request, action) {
   }
 }
 
+/**
+ * Segregation of duties (spec 11.1 matrix): the requester never creates the
+ * PO, records receipts or accepts a variance on their own request.
+ */
+export function requireNotRequester(call, request, action) {
+  if (request.requesterAccountId === call.ctx.accountId) {
+    throw fail('FORBIDDEN', `You requested ${request.requestNo}, so someone else must ${action}.`, { request });
+  }
+}
+
 /** People only: agents over MCP may prepare but never decide (FR-12, FR-26). */
 export function requirePerson(call, action, request) {
-  if (call.ctx.source === 'mcp' || call.ctx.source === 'system') {
+  if (call.ctx.source === 'mcp' || call.ctx.isSystem) {
     throw fail('FORBIDDEN', `Only a person can ${action}. Open the request in Jira or ask the BuyDesk agent in Rovo.`, { request });
   }
 }

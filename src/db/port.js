@@ -104,3 +104,34 @@ export function parseJson(value, fallback = null) {
     return fallback;
   }
 }
+
+/**
+ * Start of the day AFTER `date`, as stored timestamp text. Used for half-open
+ * date ranges: "on or before 2026-12-31" is written `< '2027-01-01 00:00:00.000'`.
+ * (A trick such as '2026-12-31 99' sorts correctly as text in SQLite but is an
+ * INVALID DATETIME literal on MySQL/TiDB, which rejects or mis-compares it.)
+ * @param {string} date 'YYYY-MM-DD'
+ * @returns {string} 'YYYY-MM-DD 00:00:00.000'
+ */
+export function startOfNextDay(date) {
+  const d = new Date(`${String(date).slice(0, 10)}T00:00:00.000Z`);
+  if (Number.isNaN(d.getTime())) throw new Error(`Invalid date: ${date}`);
+  d.setUTCDate(d.getUTCDate() + 1);
+  return toDbTime(d);
+}
+
+/** Start of `date` as stored timestamp text: 'YYYY-MM-DD 00:00:00.000'. */
+export function startOfDay(date) {
+  return `${String(date).slice(0, 10)} 00:00:00.000`;
+}
+
+/**
+ * True when a database error is a unique-key violation. MySQL/TiDB report
+ * "Duplicate entry ..." (errno 1062, code ER_DUP_ENTRY); SQLite reports
+ * "UNIQUE constraint failed" / SQLITE_CONSTRAINT.
+ * @param {*} err
+ */
+export function isDuplicateKeyError(err) {
+  const text = `${err?.code ?? ''} ${err?.errno ?? ''} ${err?.message ?? ''} ${err?.cause?.message ?? ''}`;
+  return /ER_DUP_ENTRY|1062|Duplicate entry|UNIQUE constraint failed|SQLITE_CONSTRAINT_UNIQUE|SQLITE_CONSTRAINT_PRIMARYKEY/i.test(text);
+}

@@ -2,18 +2,25 @@
  * Test helpers: fake ports and a ready-made BuyDesk install.
  * Not a test file itself (name does not end in .test.js).
  */
-import { createSqliteDb } from '../../src/db/sqliteDb.js';
+import { createMysqlLikeDb } from '../db/mysqlLikeDb.js';
 import { createServices } from '../../src/service/index.js';
 import { addDays } from '../../src/domain/index.js';
 
+/**
+ * A fake but correctly SHAPED Atlassian account id ("<prefix>:<uuid>"); the
+ * service refuses anything else (for example 'system').
+ * @param {number} n distinct number per person
+ */
+export const accountId = (n) => `712020:00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+
 /** The four demo people of spec section 3, plus someone with no role. */
-export const MAYA = 'acc-maya'; // requester, Design group
-export const OMAR = 'acc-omar'; // Design cost center owner
-export const SANA = 'acc-sana'; // Finance
-export const PRIYA = 'acc-priya'; // Procurement and Jira admin
-export const ERIN = 'acc-erin'; // Engineering owner
-export const MARK = 'acc-mark'; // Marketing owner
-export const STRANGER = 'acc-stranger';
+export const MAYA = accountId(1); // requester, Design group
+export const OMAR = accountId(2); // Design cost center owner
+export const SANA = accountId(3); // Finance
+export const PRIYA = accountId(4); // Procurement and Jira admin
+export const ERIN = accountId(5); // Engineering owner
+export const MARK = accountId(6); // Marketing owner
+export const STRANGER = accountId(7);
 
 export const START = new Date('2026-12-16T09:00:00.000Z');
 export const TODAY = '2026-12-16';
@@ -28,36 +35,71 @@ export function fakeClock(start = START) {
   };
 }
 
-/** In-memory Jira that records what the app did. Set `failing = true` to simulate an outage. */
+/** The error the real Jira port throws for a missing work item. */
+function notFoundError(key) {
+  return Object.assign(new Error(`Jira issue ${key} failed: 404`), { status: 404 });
+}
+
+/**
+ * In-memory Jira that records what the app did. Set `failing = true` to
+ * simulate an outage; `calls` counts calls per method; `names` maps account
+ * ids to display names; `failAfterCreate = true` makes createIssue create the
+ * issue and then throw (a timeout after Jira did the work).
+ */
 export function fakeJira() {
   const jira = {
     failing: false,
+    failAfterCreate: false,
+    calls: {},
+    names: {},
+    inactive: new Set(),
     issues: new Map(), // key -> { summary, labels:Set, comments:[] }
     groups: { [MAYA]: ['design'], [OMAR]: ['design'], [SANA]: [], [PRIYA]: [], [STRANGER]: [] },
     admins: new Set([PRIYA]),
     browse: true,
     next: 1,
+    count(method) { jira.calls[method] = (jira.calls[method] ?? 0) + 1; },
     check() { if (jira.failing) throw new Error('Jira is down'); },
     async createIssue({ projectKey, summary, labels }) {
+      jira.count('createIssue');
       jira.check();
       const key = `${projectKey}-${jira.next++}`;
       jira.issues.set(key, { summary, labels: new Set(labels), comments: [] });
+      if (jira.failAfterCreate) throw new Error('Jira timed out');
       return { key };
     },
     async setStateLabel(key, state) {
+      jira.count('setStateLabel');
       jira.check();
       const issue = jira.issues.get(key);
+      if (!issue) throw notFoundError(key);
       for (const l of [...issue.labels]) if (l.startsWith('bd-')) issue.labels.delete(l);
       issue.labels.add(`bd-${state.toLowerCase().replaceAll('_', '-')}`);
     },
     async addComment(key, text, mention) {
+      jira.count('addComment');
       jira.check();
-      jira.issues.get(key).comments.push({ text, mention });
+      const issue = jira.issues.get(key);
+      if (!issue) throw notFoundError(key);
+      issue.comments.push({ text, mention });
     },
-    async getGroups(id) { return jira.groups[id] ?? []; },
+    async getGroups(id) { jira.count('getGroups'); return jira.groups[id] ?? []; },
     async isAdmin(id) { return jira.admins.has(id); },
     async canBrowse() { return jira.browse; },
-    async issueExists(key) { return jira.issues.has(key); },
+    async issueExists(key) { jira.check(); return jira.issues.has(key); },
+    async findIssueByRequestNo(requestNo) {
+      jira.count('findIssueByRequestNo');
+      jira.check();
+      for (const [key, issue] of jira.issues) {
+        if (issue.labels.has('buydesk') && issue.summary.startsWith(`[${requestNo}]`)) return { key };
+      }
+      return null;
+    },
+    async getUserNames(ids) {
+      jira.count('getUserNames');
+      return Object.fromEntries(ids.filter((id) => jira.names[id]).map((id) => [id, jira.names[id]]));
+    },
+    async isAccountActive(id) { return !jira.inactive.has(id); },
   };
   return jira;
 }
@@ -77,9 +119,13 @@ export function data(result) {
   return result.data;
 }
 
-/** Fresh services with nothing configured. */
+/**
+ * Fresh services with nothing configured. The database is SQLite made to
+ * behave like MySQL/TiDB (changed-rows affectedRows, strict DATETIME), so the
+ * whole service suite runs with production database semantics.
+ */
 export function freshInstall() {
-  const db = createSqliteDb();
+  const db = createMysqlLikeDb();
   const jira = fakeJira();
   const llm = fakeLlm();
   const clock = fakeClock();

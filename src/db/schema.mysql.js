@@ -211,4 +211,16 @@ export const MYSQL_SCHEMA = [
       KEY ix_outbox_status_next (status, next_attempt_at)
     )`,
   },
+  // v002: optional idempotency key per line (FR-27: add-request-line retries).
+  // TiDB (Forge SQL) supports IF NOT EXISTS on ADD COLUMN and CREATE INDEX, so
+  // both statements are safe to run again.
+  {
+    name: 'v002_lines_client_request_id',
+    sql: 'ALTER TABLE request_lines ADD COLUMN IF NOT EXISTS client_request_id VARCHAR(128) NULL',
+  },
+  {
+    name: 'v002_uq_lines_client_request_id',
+    sql: 'CREATE UNIQUE INDEX IF NOT EXISTS uq_lines_client_request_id ON request_lines (request_id, client_request_id)',
+  },
+  { name: 'v002_ix_requests_status_updated', sql: 'CREATE INDEX IF NOT EXISTS ix_requests_status_updated ON requests (status, updated_at)' },
 ];

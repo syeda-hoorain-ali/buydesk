@@ -12,7 +12,13 @@
  *   - ctx validation (accountId is the only identity ever used),
  *   - the NOT_CONFIGURED gate (FR-29: nothing is written until setup is done),
  *   - rate limiting of write calls (30 per account per 10 minutes),
+ *   - exactly ONE rate-limit-counted audit row per write call, whatever the
+ *     outcome (success, refusal, or unexpected failure), so retries of a call
+ *     that keeps crashing are limited too,
  *   - an audit event for every refused write attempt (spec 11.5, AC-05).
+ *
+ * Methods marked `limited` are not writes but spend a scarce resource (LLM
+ * quota for compareQuotes), so they are rate-limited and counted the same way.
  */
 import { createRepos } from '../db/index.js';
 import * as approval from './approval.js';
@@ -59,7 +65,7 @@ const METHODS = {
   cancelRequest: { fn: draft.cancelRequest, write: true, gated: true },
   // quotes
   addQuote: { fn: quotes.addQuote, write: true, gated: true },
-  compareQuotes: { fn: quotes.compareQuotes, write: false, gated: true },
+  compareQuotes: { fn: quotes.compareQuotes, write: false, limited: true, gated: true },
   selectQuote: { fn: quotes.selectQuote, write: true, gated: true },
   // decide (people only; refused for source 'mcp')
   submitRequest: { fn: approval.submitRequest, write: true, gated: true },
@@ -67,6 +73,7 @@ const METHODS = {
   createPurchaseOrder: { fn: order.createPurchaseOrder, write: true, gated: true },
   recordReceipt: { fn: order.recordReceipt, write: true, gated: true },
   acceptVariance: { fn: order.acceptVariance, write: true, gated: true },
+  reassignStep: { fn: approval.reassignStep, write: true, gated: true },
   // jobs (ctx optional: they run as the system identity)
   sendApprovalReminders: { fn: jobs.sendApprovalReminders, write: false, gated: false, job: true },
   repairJiraSync: { fn: jobs.repairJiraSync, write: false, gated: false, job: true },
@@ -79,7 +86,7 @@ const NOT_AUDITED = ['NOT_CONFIGURED', 'CONFIRMATION_REQUIRED'];
 
 /** Refuse writes beyond RATE_LIMIT, counted from audit rows (no extra state). */
 async function enforceRateLimit(call) {
-  if (call.ctx.source === 'system') return;
+  if (call.ctx.isSystem) return;
   const since = new Date(call.now.getTime() - RATE_LIMIT.windowMs);
   const count = await call.repos.audit.countWritesSince(call.ctx.accountId, since);
   if (count >= RATE_LIMIT.maxWrites) {
@@ -87,19 +94,27 @@ async function enforceRateLimit(call) {
   }
 }
 
-/** Record a refused write attempt (best effort: never hide the real answer). */
+/** Record a refused write attempt (best effort: call.audit never throws). */
 async function auditRefusal(call, method, err) {
-  try {
-    await call.audit({
-      request: err.request,
-      eventType: 'REFUSED',
-      // Refused calls count toward the rate limit too, except the rate-limit refusals themselves.
-      writeCall: err.code !== 'RATE_LIMITED',
-      payload: { method, code: err.code, message: err.message },
-    });
-  } catch (auditErr) {
-    console.error('Could not audit a refused call', auditErr);
-  }
+  await call.audit({
+    request: err.request,
+    eventType: 'REFUSED',
+    // Refused calls count toward the rate limit too, except the rate-limit refusals themselves.
+    writeCall: err.code !== 'RATE_LIMITED',
+    payload: { method, code: err.code, message: String(err.message).slice(0, 500) },
+  });
+}
+
+/**
+ * Make sure a finished write call left exactly one counted row. Most use
+ * cases write their own primary event with writeCall: true; calls that
+ * changed nothing (an idempotent replay, compareQuotes) get a small
+ * CALL_COMPLETED row so they still count toward the limit (spec 11.5: every
+ * tool invocation is recorded).
+ */
+async function countCall(call, method, eventType, extra = {}) {
+  if (call.writeCounted) return;
+  await call.audit({ eventType, writeCall: true, payload: { method, ...extra } });
 }
 
 /**
@@ -115,18 +130,29 @@ export function createServices({ db, jira, llm, clock = { now: () => new Date() 
   const repos = createRepos(db, { newId });
   const deps = { repos, jira, llm, clock, appId, rovoEnabled };
 
-  const wrap = (name, { fn, write, gated, job }) => async (ctx, input) => {
+  const wrap = (name, { fn, write, limited, gated, job }) => async (ctx, input) => {
     let call;
+    const counted = write || limited;
     try {
-      call = await createCall(deps, job && !ctx ? SYSTEM_CTX : ctx);
+      // Only the job methods, called WITHOUT a ctx by the scheduled trigger,
+      // run as the system identity. Any ctx that is passed in is validated as
+      // a person (an accountId of 'system' is refused there).
+      call = job && !ctx ? await createCall(deps, SYSTEM_CTX, { internal: true }) : await createCall(deps, ctx);
       if (gated && !call.cfg.complete) throw fail('NOT_CONFIGURED', `BuyDesk is not set up yet. ${ADMIN_PAGE_HINT}`);
-      if (write) await enforceRateLimit(call);
+      if (counted) await enforceRateLimit(call);
       const args = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
-      return ok(await fn(call, args));
+      const result = await fn(call, args);
+      if (counted && !call.ctx.isSystem) await countCall(call, name, 'CALL_COMPLETED');
+      return ok(result);
     } catch (err) {
       const failure = toFailure(err);
-      if (!failure) throw err;
-      if (write && call && !NOT_AUDITED.includes(err.code)) await auditRefusal(call, name, err);
+      if (!failure) {
+        // A bug or an outage: still count the attempt, so a call that keeps
+        // crashing cannot be retried without limit, then let the glue log it.
+        if (counted && call && !call.ctx.isSystem) await countCall(call, name, 'CALL_FAILED', { error: String(err?.message ?? err).slice(0, 300) });
+        throw err;
+      }
+      if (counted && call && !NOT_AUDITED.includes(err.code)) await auditRefusal(call, name, err);
       return failure;
     }
   };

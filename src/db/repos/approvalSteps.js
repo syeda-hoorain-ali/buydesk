@@ -10,6 +10,7 @@ import { buildSet, placeholders } from './helpers.js';
 
 const UPDATABLE = {
   status: 'status',
+  approverId: 'approver_account_id',
   openedAt: 'opened_at',
   decidedAt: 'decided_at',
   decidedBy: 'decided_by',
@@ -62,6 +63,35 @@ export function createApprovalStepsRepo(db) {
       const set = buildSet(UPDATABLE, fields, CONVERT);
       if (!set.sql) return;
       await db.exec(`UPDATE approval_steps SET ${set.sql} WHERE id = ?`, [...set.params, id]);
+    },
+
+    /**
+     * Compare-and-swap update: change the step only if its status is still
+     * `expectedStatus`. Used to record a decision exactly once even when two
+     * approvers click at the same moment.
+     * @returns {Promise<boolean>} true when this call changed the step
+     */
+    async updateIfStatus(id, expectedStatus, fields) {
+      const set = buildSet(UPDATABLE, fields, CONVERT);
+      if (!set.sql) return false;
+      const result = await db.exec(`UPDATE approval_steps SET ${set.sql} WHERE id = ? AND status = ?`, [...set.params, id, expectedStatus]);
+      return result.affectedRows === 1;
+    },
+
+    /**
+     * Claim the right to send a reminder for an open step: only succeeds when
+     * last_reminded_at still has the value we read, so two overlapping job
+     * runs cannot both comment.
+     * @param {string} id
+     * @param {string|null} previous lastRemindedAt we read (ISO or null)
+     * @param {Date} now
+     * @returns {Promise<boolean>}
+     */
+    async claimReminder(id, previous, now) {
+      const result = previous
+        ? await db.exec("UPDATE approval_steps SET last_reminded_at = ? WHERE id = ? AND status = 'open' AND last_reminded_at = ?", [toDbTime(now), id, toDbTime(previous)])
+        : await db.exec("UPDATE approval_steps SET last_reminded_at = ? WHERE id = ? AND status = 'open' AND last_reminded_at IS NULL", [toDbTime(now), id]);
+      return result.affectedRows === 1;
     },
 
     /** Open steps, all of them or only a given role. Oldest first. */
