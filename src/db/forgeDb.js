@@ -9,10 +9,9 @@
  *                // INSERT/UPDATE/DELETE -> { affectedRows, ... } (UpdateQueryResponse)
  *
  * This file wraps that API in the two-function db port described in
- * src/db/port.js, and exposes a migration helper that creates the tables.
+ * src/db/port.js. Table creation lives in src/db/migrate.js.
  */
-import sql, { migrationRunner } from '@forge/sql';
-import { MYSQL_SCHEMA } from './schema.mysql.js';
+import sql from '@forge/sql';
 
 /** Forge SQL rejects `undefined` parameters; send SQL NULL instead. */
 function normaliseParams(params = []) {
@@ -39,38 +38,4 @@ export function createForgeDb(client = sql) {
       return { affectedRows: Number(result.rows?.affectedRows ?? 0) };
     },
   };
-}
-
-/**
- * Run every pending schema migration through the Forge migration runner.
- * The runner remembers which names already ran, so this is cheap to repeat.
- * @param {object} [runner] injectable for tests; defaults to the real runner
- * @returns {Promise<string[]>} names of migrations that ran now
- */
-export async function runMigrations(runner = migrationRunner) {
-  for (const migration of MYSQL_SCHEMA) runner.enqueue(migration.name, migration.sql);
-  return runner.run();
-}
-
-// Remember success for the life of this (warm) function instance so only the
-// first call after a cold start pays for the migration check.
-let migrated = null;
-
-/**
- * Guard to call at the start of every invocation (spec section 5): makes
- * sure the tables exist before any query runs. Concurrent callers share one
- * in-flight promise; a failure is forgotten so the next call retries.
- * @returns {Promise<void>}
- */
-export function ensureMigrated() {
-  if (!migrated) {
-    migrated = runMigrations().then(
-      () => undefined,
-      (err) => {
-        migrated = null;
-        throw err;
-      },
-    );
-  }
-  return migrated;
 }
