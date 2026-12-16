@@ -446,7 +446,7 @@ quotes |
 id, request_id, vendor, total_minor, lines JSON, delivery_days, terms, valid_until, raw_text (capped at 20,000 characters), added_by
  | 
 approval_steps | 
-id, request_id, step_no, role (owner, finance, executive, security), approver_account_id, status (waiting, open, approved, rejected, skipped), decided_at, comment, source
+id, request_id, step_no, role (owner, finance, executive, security), approver_account_id, status (waiting, open, approved, rejected, changes_requested, skipped; changes_requested is a documented addition: the status of the step whose approver used Request changes), decided_at, comment, source
  | 
 purchase_orders | 
 id, request_id unique, po_no unique, vendor, total_minor, terms, issued_at, issued_by
@@ -786,6 +786,13 @@ Cancel |
 Finance or admin | 
 reason | 
 CANCELLED, commitment released
+ | 
+PENDING_APPROVAL, CHANGES_REQUESTED | 
+Withdraw (documented addition, event WITHDRAW) | 
+requester | 
+none | 
+CANCELLED, open step closed, commitment released
+Documented addition: the WITHDRAW row was added during build so a requester can take back a request that is waiting for approval or was sent back, without asking Finance. It appears in `src/domain/stateMachine.js` as event WITHDRAW.
 REJECTED, CLOSED and CANCELLED are terminal. Every transition runs inside one SQL transaction that updates the request (checking version), the step, the audit event and, after commit, the Jira label and comment. If the Jira call fails, the transition stays committed and a repair job retries the label and comment (section 11).
 8.4 Quote comparison
 
