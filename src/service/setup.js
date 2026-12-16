@@ -2,8 +2,10 @@
  * Setup use cases (admin page, spec 9.3): status, read and save settings.
  */
 import { periodFor, validateDate, validateString } from '../domain/index.js';
+import { isAccountId } from './call.js';
 import { ADMIN_PAGE_HINT, SETUP_STEPS, defaultDecimalPolicy } from './config.js';
 import { fail } from './errors.js';
+import { dateForPeriod } from './read.js';
 
 /** Fallback app id (from manifest.yml) for the MCP endpoint URL; createServices({appId}) overrides it. */
 export const DEFAULT_APP_ID = '302b3ff4-ed28-496d-949f-a8477593d6ea';
@@ -31,15 +33,21 @@ async function costCentersForAdmin(call) {
   const period = periodFor(call.today, call.cfg.periodType);
   const result = [];
   for (const cc of all) {
-    const budget = await call.repos.budgets.get(cc.id, period.start);
+    const exact = await call.repos.budgets.get(cc.id, period.start);
+    const latest = exact ?? await call.repos.budgets.getLatestOnOrBefore(cc.id, period.start);
+    const history = await call.repos.budgets.listByCostCenter(cc.id);
     result.push({
       code: cc.code,
       name: cc.name,
       ownerAccountId: cc.ownerAccountId,
       financeAccountId: cc.financeAccountId,
       groups: groups.filter((g) => g.costCenterId === cc.id).map((g) => g.groupName),
-      budget: budget ? call.dec(budget.amountMinor) : null,
+      // budget = the amount for the CURRENT period (carried forward from an earlier period when none is set).
+      budget: latest ? call.dec(latest.amountMinor) : null,
       period: period.label,
+      budgetCarriedForwardFrom: !exact && latest ? periodFor(latest.periodStart, call.cfg.periodType).label : null,
+      // Every stored period budget, oldest first (the last 12 are enough for the admin page).
+      budgets: history.slice(-12).map((b) => ({ period: periodFor(b.periodStart, call.cfg.periodType).label, amount: call.dec(b.amountMinor) })),
       isDemo: cc.isDemo,
     });
   }
@@ -87,7 +95,18 @@ function nonNegative(field, v) {
 
 function optionalAccount(field, v) {
   if (v === undefined || v === null || v === '') return null;
-  return validateString(field, v, { max: 128 });
+  return requiredAccount(field, v);
+}
+
+/** An Atlassian account id (never free text such as 'system'). */
+function requiredAccount(field, v) {
+  const text = validateString(field, v, { max: 128 });
+  if (!isAccountId(text)) throw fail('VALIDATION', `${field}: must be an Atlassian account id (pick the person in the user picker).`);
+  return text;
+}
+
+function accountList(field, v, max = 50) {
+  return stringList(field, v, max).map((id, i) => requiredAccount(`${field}[${i}]`, id));
 }
 
 function stringList(field, v, max = 50) {
@@ -131,6 +150,11 @@ function cleanPolicy(p) {
   return cleaned;
 }
 
+function retentionMonths(v) {
+  if (!Number.isInteger(v) || v < 1 || v > 120) throw fail('VALIDATION', 'rawTextRetentionMonths: must be a whole number of months from 1 to 120.');
+  return v;
+}
+
 function cleanRoles(p, current) {
   const hours = p.reminderHours ?? current.reminderHours;
   if (!Number.isInteger(hours) || hours < 1 || hours > 24 * 30) throw fail('VALIDATION', 'reminderHours: must be a whole number of hours from 1 to 720.');
@@ -144,32 +168,91 @@ function cleanRoles(p, current) {
     defaultFinanceAccountId: p.defaultFinanceAccountId !== undefined ? optionalAccount('defaultFinanceAccountId', p.defaultFinanceAccountId) : current.defaultFinanceAccountId,
     securityAccountId: p.securityAccountId !== undefined ? optionalAccount('securityAccountId', p.securityAccountId) : current.securityAccountId,
     executiveAccountId: p.executiveAccountId !== undefined ? optionalAccount('executiveAccountId', p.executiveAccountId) : current.executiveAccountId,
-    procurementAccountIds: p.procurementAccountIds !== undefined ? stringList('procurementAccountIds', p.procurementAccountIds) : current.procurementAccountIds,
-    financeAccountIds: p.financeAccountIds !== undefined ? stringList('financeAccountIds', p.financeAccountIds) : current.financeAccountIds,
+    procurementAccountIds: p.procurementAccountIds !== undefined ? accountList('procurementAccountIds', p.procurementAccountIds) : current.procurementAccountIds,
+    financeAccountIds: p.financeAccountIds !== undefined ? accountList('financeAccountIds', p.financeAccountIds) : current.financeAccountIds,
     reminderHours: hours,
+    rawTextRetentionMonths: retentionMonths(p.rawTextRetentionMonths ?? current.rawTextRetentionMonths),
     matchTolerancePct: tolerance,
     allowSamePersonTwice: bool(p.allowSamePersonTwice, current.allowSamePersonTwice),
     allowPoCreatorReceipt: bool(p.allowPoCreatorReceipt, current.allowPoCreatorReceipt),
   };
 }
 
-/** Upsert the cost centers, their group mapping and the current-period budget. */
+/**
+ * Per-period budgets of one cost center from the payload:
+ *   budget: 1000                                  -> the CURRENT period
+ *   budget: {period: '2027-Q1', amount: 1000}     -> that period ('' = current)
+ *   budgets: [{period: '2027-Q1', amount: 1000}]  -> several named periods
+ * A period must match the install's period type (quarter '2027-Q1' or month
+ * '2027-01'). Periods that are not named keep their stored amount; a period
+ * without any budget carries the newest earlier one forward (budgetFor).
+ */
+function cleanBudgets(call, cc, i) {
+  const field = `costCenters[${i}]`;
+  const result = new Map();
+  const wantMonth = call.cfg.periodType === 'month';
+  /** One {period, amount}; an empty period means the current one. */
+  const add = (label, amount, where) => {
+    let period = periodFor(call.today, call.cfg.periodType);
+    const text = label === undefined || label === null ? '' : validateString(`${where}.period`, label, { max: 7, required: false }) ?? '';
+    if (text) {
+      const upper = text.toUpperCase();
+      if (wantMonth ? !/^\d{4}-(0[1-9]|1[0-2])$/.test(upper) : !/^\d{4}-Q[1-4]$/.test(upper)) {
+        throw fail('VALIDATION', `${where}.period: use ${wantMonth ? 'a month such as 2027-01' : 'a quarter such as 2027-Q1'} (budgets are per ${call.cfg.periodType}).`);
+      }
+      period = periodFor(dateForPeriod(call, upper), call.cfg.periodType);
+    }
+    result.set(period.start, { period, amountMinor: call.toMinor(nonNegative(`${where}.amount`, amount)) });
+  };
+  // `budget` is either a plain amount for the current period or {period, amount} (the admin page sends the latter).
+  const b = cc.budget;
+  if (typeof b === 'number') add('', b, `${field}.budget`);
+  else if (b && typeof b === 'object' && b.amount !== undefined && b.amount !== null && b.amount !== '') add(b.period, b.amount, `${field}.budget`);
+  else if (b !== undefined && b !== null && b !== '' && typeof b !== 'object') throw fail('VALIDATION', `${field}.budget: must be a number or {period, amount}.`);
+  if (cc.budgets !== undefined && cc.budgets !== null) {
+    if (!Array.isArray(cc.budgets) || cc.budgets.length > 40) throw fail('VALIDATION', `${field}.budgets: must be a list of at most 40 {period, amount}.`);
+    cc.budgets.forEach((x, j) => add(x?.period, x?.amount, `${field}.budgets[${j}]`));
+  }
+  return [...result.values()];
+}
+
+/**
+ * Save the cost centers, their group mapping and their budgets. The payload is
+ * the COMPLETE list: a cost center that is missing from it is removed, but
+ * only when no request uses it (otherwise VALIDATION names it, so history and
+ * budgets of real requests are never orphaned).
+ */
 async function saveCostCenters(call, payload) {
   const list = payload.costCenters;
   if (!Array.isArray(list) || list.length < 1 || list.length > 100) throw fail('VALIDATION', 'costCenters: provide 1 to 100 cost centers.');
-  const period = periodFor(call.today, call.cfg.periodType);
   const cleaned = list.map((cc, i) => {
     const code = validateString(`costCenters[${i}].code`, cc.code, { max: 32 }).toUpperCase();
     if (!/^[A-Z0-9_-]+$/.test(code)) throw fail('VALIDATION', `costCenters[${i}].code: use letters, digits, - or _.`);
     return {
       code,
       name: validateString(`costCenters[${i}].name`, cc.name, { max: 120 }),
-      ownerAccountId: validateString(`costCenters[${i}].ownerAccountId`, cc.ownerAccountId, { max: 128 }),
+      ownerAccountId: requiredAccount(`costCenters[${i}].ownerAccountId`, cc.ownerAccountId),
       financeAccountId: optionalAccount(`costCenters[${i}].financeAccountId`, cc.financeAccountId),
       groups: stringList(`costCenters[${i}].groups`, cc.groups),
-      budgetMinor: cc.budget === undefined || cc.budget === null ? null : call.toMinor(nonNegative(`costCenters[${i}].budget`, cc.budget)),
+      budgets: cleanBudgets(call, cc, i),
     };
   });
+  const codes = cleaned.map((c) => c.code);
+  if (new Set(codes).size !== codes.length) throw fail('VALIDATION', 'costCenters: each code may appear only once.');
+
+  // Removals first, so a refused removal changes nothing.
+  const existing = await call.repos.costCenters.list();
+  const removed = existing.filter((cc) => !codes.includes(cc.code));
+  const inUse = [];
+  for (const cc of removed) if ((await call.repos.requests.countByCostCenter(cc.id)) > 0) inUse.push(cc.code);
+  if (inUse.length) {
+    throw fail('VALIDATION', `costCenters: ${inUse.join(', ')} cannot be removed because requests use ${inUse.length === 1 ? 'it' : 'them'}. Keep ${inUse.length === 1 ? 'it' : 'them'} in the list.`);
+  }
+  for (const cc of removed) {
+    await call.repos.budgets.deleteByCostCenter(cc.id);
+    await call.repos.costCenters.delete(cc.id);
+  }
+
   for (const cc of cleaned) {
     let row = await call.repos.costCenters.getByCode(cc.code);
     if (row) {
@@ -179,11 +262,11 @@ async function saveCostCenters(call, payload) {
       await call.repos.costCenters.insert(row);
     }
     await call.repos.costCenters.setGroups(row.id, cc.groups);
-    if (cc.budgetMinor !== null) {
-      await call.repos.budgets.upsert({ id: call.repos.newId(), costCenterId: row.id, periodStart: period.start, periodEnd: period.end, amountMinor: cc.budgetMinor });
+    for (const b of cc.budgets) {
+      await call.repos.budgets.upsert({ id: call.repos.newId(), costCenterId: row.id, periodStart: b.period.start, periodEnd: b.period.end, amountMinor: b.amountMinor });
     }
   }
-  return cleaned.map((c) => c.code);
+  return { codes, removed: removed.map((cc) => cc.code) };
 }
 
 /**
@@ -198,7 +281,7 @@ export async function saveSettings(call, input) {
   if (typeof payload !== 'object' || Array.isArray(payload)) throw fail('VALIDATION', 'payload: must be an object.');
   const before = call.cfg.raw[step] ?? null;
   let after;
-  if (step === 'costCenters') after = { codes: await saveCostCenters(call, payload) };
+  if (step === 'costCenters') after = await saveCostCenters(call, payload);
   else {
     if (step === 'project') after = cleanProject(payload);
     if (step === 'currency') after = cleanCurrency(payload);

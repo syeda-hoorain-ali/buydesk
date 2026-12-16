@@ -4,8 +4,8 @@
  * the approval chain resolved to real people. The result is deterministic and
  * is stored on the request as `policy_snapshot`.
  */
-import { evaluatePolicy, lineTotal, requestImpact, resolveApprovalChain } from '../domain/index.js';
-import { budgetDateOf, budgetFor } from './budget.js';
+import { evaluatePolicy, lineTotal, resolveApprovalChain } from '../domain/index.js';
+import { budgetDateOf, budgetFor, budgetWarning, impactFor } from './budget.js';
 
 /** Who approves each step role for this cost center (spec 8.2 step 3). */
 export function approversFor(call, costCenter) {
@@ -43,7 +43,7 @@ async function findDuplicate(call, request, lines, totalMinor) {
 export async function evaluateRequest(call, { request, lines, quoteCount, costCenter }) {
   const totalMinor = lineTotal(lines);
   const status = await budgetFor(call, costCenter, { date: budgetDateOf(call, request), excludeRequestNo: request.requestNo });
-  const impact = requestImpact(status, totalMinor);
+  const impact = impactFor(status, totalMinor);
   const duplicateOf = await findDuplicate(call, request, lines, totalMinor);
   const policy = evaluatePolicy({
     totalMinor,
@@ -58,9 +58,8 @@ export async function evaluateRequest(call, { request, lines, quoteCount, costCe
     allowSamePersonTwice: call.cfg.roles.allowSamePersonTwice === true,
   });
   const blockers = [...policy.violations, ...resolved.violations];
-  if (!status.hasBudget) {
-    policy.warnings.push({ rule: 'BUDGET', message: `No budget is set for ${costCenter.code} in ${status.period.label}.` });
-  }
+  const warning = budgetWarning(status, costCenter);
+  if (warning) policy.warnings.push(warning);
   const snapshot = {
     evaluatedAt: call.now.toISOString(),
     totalMinor,

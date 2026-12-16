@@ -4,6 +4,7 @@
  */
 import { allowedEvents, lineTotal, openStep } from '../domain/index.js';
 import { budgetView, impactOf } from './budget.js';
+import { isFinanceFor } from './call.js';
 import { evaluateRequest, policyView } from './policyEval.js';
 import { currentRound, roleLabel } from './steps.js';
 
@@ -35,9 +36,28 @@ export function summarizeEvent(e) {
   }
 }
 
-/** Compact activity row (newest first lists are built by the caller). */
-export function activityView(e) {
-  return { at: e.at, source: e.source, actor: e.actorAccountId, clientLabel: e.clientLabel, eventType: e.eventType, summary: summarizeEvent(e) };
+/**
+ * Compact activity row (newest first lists are built by the caller).
+ * @param {object} e audit event
+ * @param {Object<string,string>} [names] accountId -> display name (from call.userNames)
+ */
+export function activityView(e, names = {}) {
+  const actorName = e.actorAccountId === 'system' ? 'BuyDesk' : names[e.actorAccountId] ?? null;
+  return { at: e.at, source: e.source, actor: e.actorAccountId, actorName, clientLabel: e.clientLabel, eventType: e.eventType, summary: summarizeEvent(e) };
+}
+
+/**
+ * Optional port check (spec 11.6 "Approver leaves or is deactivated"): true
+ * when Jira says the account is no longer active. Ports without the method,
+ * and any error, count as "available".
+ */
+async function isUnavailable(call, accountId) {
+  if (typeof call.jira.isAccountActive !== 'function') return false;
+  try {
+    return (await call.jira.isAccountActive(accountId)) === false;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -67,16 +87,24 @@ export async function requestView(call, request) {
   }
   const { status: budgetStatus, impact } = costCenter ? await impactOf(call, request, costCenter) : {};
   const live = currentRound(steps);
-  const open = openStep(live);
+  // Only a pending request has a step anyone can act on.
+  const open = request.status === 'PENDING_APPROVAL' ? openStep(live) : undefined;
   const me = call.ctx.accountId;
+  const financeHere = isFinanceFor(roles, request);
   const viewer = {
     accountId: me,
     isRequester: request.requesterAccountId === me,
-    isOpenStepApprover: Boolean(open && (open.approverId === me || (open.role === 'finance' && roles.isFinance))) && request.requesterAccountId !== me,
+    isOpenStepApprover: Boolean(open && (open.approverId === me || (open.role === 'finance' && financeHere))) && request.requesterAccountId !== me,
     isProcurement: roles.isProcurement,
-    isFinance: roles.isFinance,
+    // Finance for THIS request: global Finance or this cost center's finance account.
+    isFinance: financeHere,
     isAdmin: roles.isAdmin,
   };
+  // One batched name look-up for everyone shown on the panel.
+  const names = await call.userNames([
+    request.requesterAccountId, ...steps.map((s) => s.approverId), ...steps.map((s) => s.decidedBy), ...events.map((e) => e.actorAccountId),
+  ]);
+  const unavailable = open ? await isUnavailable(call, open.approverId) : false;
 
   return {
     currency: call.cfg.currency,
@@ -93,7 +121,7 @@ export async function requestView(call, request) {
       needBy: request.needBy,
       costCenter: costCenter?.code ?? null,
       costCenterName: costCenter?.name ?? null,
-      requester: { accountId: request.requesterAccountId, displayName: null },
+      requester: { accountId: request.requesterAccountId, displayName: names[request.requesterAccountId] ?? null },
       source: request.source,
       clientLabel: request.clientLabel,
       selectedQuoteId: request.selectedQuoteId,
@@ -128,11 +156,13 @@ export async function requestView(call, request) {
       openedAt: s.openedAt,
       comment: s.comment,
       source: s.source,
-      approver: { accountId: s.approverId, displayName: null },
+      approver: { accountId: s.approverId, displayName: names[s.approverId] ?? null },
+      approverName: names[s.approverId] ?? null,
       decidedBy: s.decidedBy,
+      ...(open && s.id === open.id && unavailable ? { approverUnavailable: true } : {}),
     })),
     match: matchView(call, request, po, lines, receipts),
-    activity: [...events].reverse().map(activityView),
+    activity: [...events].reverse().map((e) => activityView(e, names)),
     viewer,
     allowedEvents: allowedEvents(request.status),
   };

@@ -9,7 +9,8 @@
  *                threeQuotesAbove, needByWarnDays, duplicateWindowDays }   (DECIMAL amounts)
  *   roles      { procurementGroup, financeGroup, defaultFinanceAccountId, securityAccountId,
  *                executiveAccountId, reminderHours, matchTolerancePct, allowSamePersonTwice?,
- *                allowPoCreatorReceipt?, procurementAccountIds?[], financeAccountIds?[] }
+ *                allowPoCreatorReceipt?, procurementAccountIds?[], financeAccountIds?[],
+ *                rawTextRetentionMonths? (default 12, spec 11.4) }
  *   setupSteps { project, currency, costCenters, policy, roles }   booleans
  * Cost centers and budgets live in their own tables.
  */
@@ -41,6 +42,7 @@ export const DEFAULT_ROLES = Object.freeze({
   allowPoCreatorReceipt: false,
   procurementAccountIds: [],
   financeAccountIds: [],
+  rawTextRetentionMonths: 12,
 });
 
 /**

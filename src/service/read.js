@@ -4,7 +4,8 @@
  */
 import { periodFor, validateString } from '../domain/index.js';
 import { canRead, loadVisibleRequest } from './access.js';
-import { budgetFor, budgetView, impactOf } from './budget.js';
+import { budgetFor, budgetView, budgetWarning, impactOf } from './budget.js';
+import { canSeeBudget, isAccountId, isFinanceFor } from './call.js';
 import { costCenterView, findCostCenter, resolveCostCenter } from './costCenters.js';
 import { toCsv } from './csv.js';
 import { fail } from './errors.js';
@@ -23,11 +24,20 @@ export function dateForPeriod(call, period) {
   throw fail('VALIDATION', 'period: use a quarter such as 2027-Q1 or a month such as 2027-02.');
 }
 
-/** getBudgetStatus {costCenter?, period?} (FR-06). */
+/**
+ * getBudgetStatus {costCenter?, period?} (FR-06). Budget figures are private
+ * to the cost center: Procurement, Finance and admins see every cost center;
+ * everyone else only the ones they own, are finance for, or belong to through
+ * a mapped Jira group (FORBIDDEN otherwise).
+ */
 export async function getBudgetStatus(call, input) {
   const cc = await resolveCostCenter(call, input.costCenter);
+  if (!canSeeBudget(await call.roles(), cc.id)) {
+    throw fail('FORBIDDEN', `You can only see budgets of your own cost centers; ${cc.code} is not one of them.`);
+  }
   const status = await budgetFor(call, cc, { date: dateForPeriod(call, input.period) });
-  return { costCenter: costCenterView(cc), hasBudget: status.hasBudget, ...budgetView(call, status) };
+  const warning = budgetWarning(status, cc);
+  return { costCenter: costCenterView(cc), ...budgetView(call, status), ...(warning ? { warning } : {}) };
 }
 
 /** checkPolicy {costCenter, totalAmount, category?, quoteCount?}: writes nothing (FR-09). */
@@ -45,10 +55,13 @@ export async function checkPolicy(call, input) {
   const lines = [{ quantity: 1, unitPriceMinor: totalMinor, category }];
   const result = await evaluateRequest(call, { request, lines, quoteCount, costCenter: cc });
   const view = policyView(call, result.snapshot);
+  // The over-budget flag is part of the policy answer; the figures behind it
+  // are only shown to people who may see that cost center's budget.
+  const showBudget = canSeeBudget(await call.roles(), cc.id);
   return {
     ...view,
     steps: result.chain.map((s) => ({ role: s.role, label: roleLabel(s.role), approverAccountId: s.approverId })),
-    budget: budgetView(call, result.status, result.impact),
+    budget: showBudget ? budgetView(call, result.status, result.impact) : null,
     costCenter: costCenterView(cc),
     total: input.totalAmount,
     currency: call.cfg.currency,
@@ -61,29 +74,42 @@ export async function getRequestStatus(call, input) {
   return requestView(call, request);
 }
 
-/** Open steps for the caller, plus open Finance steps when the caller is Finance. */
+/**
+ * Open steps the caller can decide, each with its request: steps assigned
+ * to the caller, plus open Finance steps when the caller is Finance (global
+ * Finance: every cost center; a cost center's finance account: only that
+ * cost center). Only PENDING_APPROVAL requests, never the caller's own.
+ * @returns {Promise<{step:object, request:object}[]>} oldest first
+ */
 async function openStepsFor(call) {
   const roles = await call.roles();
   const mine = await call.repos.approvalSteps.listOpenForApprover(call.ctx.accountId);
-  const finance = roles.isFinance ? await call.repos.approvalSteps.listOpen('finance') : [];
+  const canFinance = roles.isFinance || roles.financeCostCenterIds.length > 0;
+  const finance = canFinance ? await call.repos.approvalSteps.listOpen('finance') : [];
   const byId = new Map([...mine, ...finance].map((s) => [s.id, s]));
-  return [...byId.values()].sort((a, b) => String(a.openedAt).localeCompare(String(b.openedAt)));
+  const result = [];
+  for (const step of [...byId.values()].sort((a, b) => String(a.openedAt).localeCompare(String(b.openedAt)))) {
+    const request = await call.repos.requests.getById(step.requestId);
+    if (!request || request.status !== 'PENDING_APPROVAL' || request.requesterAccountId === call.ctx.accountId) continue;
+    if (step.approverId !== call.ctx.accountId && !isFinanceFor(roles, request)) continue;
+    result.push({ step, request });
+  }
+  return result;
 }
 
 /** listMyApprovals {}: oldest first, with budget effect. */
 export async function listMyApprovals(call) {
-  const steps = await openStepsFor(call);
+  const open = await openStepsFor(call);
+  const names = await call.userNames(open.map((o) => o.request.requesterAccountId));
   const approvals = [];
-  for (const step of steps) {
-    const request = await call.repos.requests.getById(step.requestId);
-    if (!request || request.status !== 'PENDING_APPROVAL' || request.requesterAccountId === call.ctx.accountId) continue;
+  for (const { step, request } of open) {
     const cc = await call.repos.costCenters.getById(request.costCenterId);
     const { impact } = await impactOf(call, request, cc);
     approvals.push({
       requestNo: request.requestNo,
       issueKey: request.issueKey,
       title: request.title,
-      requester: { accountId: request.requesterAccountId, displayName: null },
+      requester: { accountId: request.requesterAccountId, displayName: names[request.requesterAccountId] ?? null },
       costCenter: cc?.code ?? null,
       total: call.dec(request.totalMinor),
       role: step.role,
@@ -99,29 +125,47 @@ export async function listMyApprovals(call) {
   return { currency: call.cfg.currency, approvals, items: approvals, count: approvals.length };
 }
 
-/** Requests the caller may see, filtered in SQL where possible. */
+/**
+ * Requests the caller may see, filtered in SQL where possible: everything
+ * for privileged roles; otherwise their own, those assigned to them, and
+ * (for a cost center's finance account) that cost center's requests.
+ */
 async function visibleRequests(call, filters) {
   const roles = await call.roles();
   if (roles.privileged) return call.repos.requests.list(filters);
   const own = await call.repos.requests.list({ ...filters, requesterAccountId: call.ctx.accountId });
   const assignedIds = await call.repos.approvalSteps.listRequestIdsForApprover(call.ctx.accountId);
   const assigned = await call.repos.requests.list({ ...filters, ids: assignedIds });
-  const byId = new Map([...own, ...assigned].map((r) => [r.id, r]));
+  const finance = roles.financeCostCenterIds.length
+    ? await call.repos.requests.list({ ...filters, costCenterIds: roles.financeCostCenterIds })
+    : [];
+  const byId = new Map([...own, ...assigned, ...finance].map((r) => [r.id, r]));
   return [...byId.values()].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
 }
 
-/** listRequests {filters:{state|status, costCenter, requester, source, from, to}}. */
+/**
+ * listRequests {filters:{state|status, costCenter, requester, source, from, to}}.
+ * `requester` is an account id (exact match, done in SQL) or otherwise a
+ * case-insensitive part of the requester's display name.
+ */
 export async function listRequests(call, input) {
   const f = input.filters ?? input ?? {};
   const filters = {};
   const state = f.state ?? f.status;
   if (state) filters.status = String(state).toUpperCase();
   if (f.costCenter) filters.costCenterId = (await findCostCenter(call, f.costCenter)).id;
-  if (f.requester) filters.requesterAccountId = validateString('requester', f.requester, { max: 128 });
+  let requesterName = null;
+  if (f.requester) {
+    const requester = validateString('requester', f.requester, { max: 128 });
+    if (isAccountId(requester)) filters.requesterAccountId = requester;
+    else requesterName = requester.toLowerCase();
+  }
   if (f.source) filters.source = String(f.source).toLowerCase();
   if (f.from) filters.from = dateForDay(f.from, 'from');
   if (f.to) filters.to = dateForDay(f.to, 'to');
-  const rows = await visibleRequests(call, filters);
+  let rows = await visibleRequests(call, filters);
+  const names = await call.userNames(rows.map((r) => r.requesterAccountId));
+  if (requesterName) rows = rows.filter((r) => (names[r.requesterAccountId] ?? '').toLowerCase().includes(requesterName));
   const centers = new Map((await call.repos.costCenters.list()).map((c) => [c.id, c]));
   return {
     currency: call.cfg.currency,
@@ -132,7 +176,7 @@ export async function listRequests(call, input) {
       state: r.status,
       total: call.dec(r.totalMinor),
       costCenter: centers.get(r.costCenterId)?.code ?? null,
-      requester: { accountId: r.requesterAccountId, displayName: null },
+      requester: { accountId: r.requesterAccountId, displayName: names[r.requesterAccountId] ?? null },
       createdAt: r.createdAt,
       submittedAt: r.submittedAt,
       source: r.source,
@@ -148,32 +192,61 @@ function dateForDay(value, field) {
   return text;
 }
 
-/** getDashboard {}: budget bars, requests by state, long waits, match flags (FR-32, AC-14). */
+/**
+ * getDashboard {}: budget bars, requests by state, long waits, match flags
+ * (FR-32, AC-14). Privileged roles see the whole company; everyone else sees
+ * only the cost centers whose budget they may see and counts of the requests
+ * they may read.
+ */
 export async function getDashboard(call) {
   const roles = await call.roles();
-  const centers = await call.repos.costCenters.list();
+  const centers = (await call.repos.costCenters.list()).filter((cc) => canSeeBudget(roles, cc.id));
   const costCenters = [];
   for (const cc of centers) {
     const status = await budgetFor(call, cc);
-    costCenters.push({ code: cc.code, name: cc.name, hasBudget: status.hasBudget, ...budgetView(call, status), nearLimit: status.budgetMinor > 0 && status.remainingMinor * 10 < status.budgetMinor });
+    costCenters.push({
+      code: cc.code,
+      name: cc.name,
+      ...budgetView(call, status),
+      nearLimit: status.hasBudget && status.budgetMinor > 0 && status.remainingMinor * 10 < status.budgetMinor,
+    });
   }
-  const byState = (await call.repos.requests.countByStatus()).map((s) => ({ state: s.status, count: s.count, total: call.dec(s.totalMinor) }));
+  let byState;
+  if (roles.privileged) {
+    byState = (await call.repos.requests.countByStatus()).map((s) => ({ state: s.status, count: s.count, total: call.dec(s.totalMinor) }));
+  } else {
+    const counts = new Map();
+    for (const r of await visibleRequests(call, { limit: 1000 })) {
+      const c = counts.get(r.status) ?? { state: r.status, count: 0, totalMinor: 0 };
+      c.count += 1;
+      c.totalMinor += r.totalMinor;
+      counts.set(r.status, c);
+    }
+    byState = [...counts.values()].map((c) => ({ state: c.state, count: c.count, total: call.dec(c.totalMinor) }));
+  }
 
   // Long waits and match flags reveal titles, so only show requests the caller may read.
   const thresholdMs = call.cfg.roles.reminderHours * 3_600_000;
-  const waitingLong = [];
+  const waiting = [];
   for (const step of await call.repos.approvalSteps.listOpen()) {
     const waitedMs = call.now.getTime() - new Date(step.openedAt).getTime();
     if (waitedMs < thresholdMs) continue;
     const request = await call.repos.requests.getById(step.requestId);
-    if (!request || !(roles.privileged || (await canRead(call, request)))) continue;
-    waitingLong.push({
-      requestNo: request.requestNo, issueKey: request.issueKey, title: request.title, role: step.role,
-      approver: { accountId: step.approverId, displayName: null }, approverName: null, hoursWaiting: Math.floor(waitedMs / 3_600_000),
-    });
+    if (!request || request.status !== 'PENDING_APPROVAL' || !(await canRead(call, request))) continue;
+    waiting.push({ step, request, waitedMs });
   }
+  const names = await call.userNames(waiting.map((w) => w.step.approverId));
+  const waitingLong = waiting.map(({ step, request, waitedMs }) => ({
+    requestNo: request.requestNo,
+    issueKey: request.issueKey,
+    title: request.title,
+    role: step.role,
+    approver: { accountId: step.approverId, displayName: names[step.approverId] ?? null },
+    approverName: names[step.approverId] ?? null,
+    hoursWaiting: Math.floor(waitedMs / 3_600_000),
+  }));
   const received = await visibleRequests(call, { status: 'RECEIVED' });
-  const matchFlags = received.filter((r) => r.matchResult?.passed === false).map((r) => ({ requestNo: r.requestNo, issueKey: r.issueKey, title: r.title, message: 'Three-way match variance waits for Finance.' }));
+  const matchFlags = received.filter((r) => r.matchResult?.passed === false && !r.matchResult?.accepted).map((r) => ({ requestNo: r.requestNo, issueKey: r.issueKey, title: r.title, message: 'Three-way match variance waits for Finance.' }));
   const mine = await openStepsFor(call);
   return {
     currency: call.cfg.currency,
@@ -191,20 +264,51 @@ export async function getDashboard(call) {
 export async function listAudit(call, input) {
   const request = await loadVisibleRequest(call, input);
   const events = await call.repos.audit.listByRequest(request.id, 500);
+  const names = await call.userNames(events.map((e) => e.actorAccountId));
   return {
     requestNo: request.requestNo,
-    events: events.map((e) => ({ seq: e.seq, ...activityView(e), payload: e.payload })),
+    events: events.map((e) => ({ seq: e.seq, ...activityView(e, names), payload: e.payload })),
   };
 }
 
-/** exportAuditCsv {}: Finance and admins only (FR-31). */
-export async function exportAuditCsv(call) {
+/** CSV export paging: rows per database round trip, and the most rows one export returns. */
+export const AUDIT_EXPORT_PAGE = 1000;
+export const AUDIT_EXPORT_MAX_ROWS = 20_000;
+
+/**
+ * exportAuditCsv {afterSeq?}: GLOBAL Finance and admins only (FR-31); a cost
+ * center's finance account cannot export the whole company's trail. Reads the
+ * trail in pages of 1,000 (keyset paging by seq) and stops at 20,000 rows; when
+ * more exist, `truncated` is true and `nextAfterSeq` says where the next
+ * export should continue (pass it back as afterSeq).
+ */
+export async function exportAuditCsv(call, input = {}) {
   const roles = await call.roles();
   if (!roles.isFinance && !roles.isAdmin) throw fail('FORBIDDEN', 'Only Finance and Jira admins can export the audit trail.');
-  const events = await call.repos.audit.listAll();
+  const startAfter = input.afterSeq === undefined || input.afterSeq === null ? 0 : Number(input.afterSeq);
+  if (!Number.isSafeInteger(startAfter) || startAfter < 0) throw fail('VALIDATION', 'afterSeq: must be a whole number of 0 or more.');
+  const events = [];
+  let after = startAfter;
+  let truncated = false;
+  for (;;) {
+    const page = await call.repos.audit.listPage(after, AUDIT_EXPORT_PAGE);
+    const room = AUDIT_EXPORT_MAX_ROWS - events.length;
+    events.push(...page.slice(0, room));
+    if (page.length > room) {
+      truncated = true;
+      break;
+    }
+    if (page.length < AUDIT_EXPORT_PAGE) break;
+    after = page.at(-1).seq;
+    if (events.length >= AUDIT_EXPORT_MAX_ROWS) {
+      truncated = (await call.repos.audit.listPage(after, 1)).length > 0;
+      break;
+    }
+  }
   const header = ['seq', 'at', 'requestNo', 'actorAccountId', 'source', 'clientLabel', 'eventType', 'payload'];
   const rows = events.map((e) => [e.seq, e.at, e.requestNo, e.actorAccountId, e.source, e.clientLabel, e.eventType, e.payload]);
-  await call.audit({ eventType: 'AUDIT_EXPORTED', payload: { rows: rows.length } });
-  return { filename: `buydesk-audit-${call.today}.csv`, rows: rows.length, csv: toCsv(header, rows) };
+  const nextAfterSeq = truncated ? events.at(-1).seq : null;
+  await call.audit({ eventType: 'AUDIT_EXPORTED', payload: { rows: rows.length, afterSeq: startAfter, truncated } });
+  return { filename: `buydesk-audit-${call.today}.csv`, rows: rows.length, truncated, nextAfterSeq, csv: toCsv(header, rows) };
 }
 

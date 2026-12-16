@@ -11,6 +11,7 @@ import {
   validateRawText, validateString,
 } from '../domain/index.js';
 import { loadVisibleRequest } from './access.js';
+import { isFinanceFor } from './call.js';
 import { fail, notFound } from './errors.js';
 import { applyEdit, conflict } from './edit.js';
 import { evaluateRequest } from './policyEval.js';
@@ -37,7 +38,7 @@ export async function addQuote(call, input) {
   const request = await loadVisibleRequest(call, input);
   const roles = await call.roles();
   const isRequester = request.requesterAccountId === call.ctx.accountId;
-  if (!isRequester && !roles.isProcurement && !roles.isFinance && !roles.isAdmin) {
+  if (!isRequester && !roles.isProcurement && !isFinanceFor(roles, request) && !roles.isAdmin) {
     throw fail('FORBIDDEN', `Only the requester, Procurement or Finance can add quotes to ${request.requestNo}.`, { request });
   }
   if (!EDITABLE.includes(request.status)) {
@@ -96,7 +97,11 @@ async function explainWithTimeout(llm, data) {
   }
 }
 
-/** compareQuotes {requestNo}: ranked table, warnings, recommendation and rationale. */
+/**
+ * compareQuotes {requestNo}: ranked table, warnings, recommendation and rationale.
+ * Writes no business data, but each call may spend LLM quota, so the service
+ * wrapper rate-limits it like a write and records one CALL_COMPLETED audit row.
+ */
 export async function compareQuotes(call, input) {
   const request = await loadVisibleRequest(call, input);
   const quotes = await call.repos.quotes.listByRequest(request.id);

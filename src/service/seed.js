@@ -18,6 +18,7 @@
  * Any account left out defaults to the calling admin.
  */
 import { addDays, daysBetween, evaluatePolicy, periodFor, resolveApprovalChain, validateString } from '../domain/index.js';
+import { isAccountId } from './call.js';
 import { DEFAULT_ROLES, defaultDecimalPolicy } from './config.js';
 import { fail } from './errors.js';
 import { formatRequestNo } from './draft.js';
@@ -57,7 +58,11 @@ const ACCOUNT_KEYS = ['requester', 'designOwner', 'engineeringOwner', 'marketing
 /** Fill missing demo accounts with the caller. */
 function demoAccounts(call, input) {
   const given = input.accounts ?? {};
-  return Object.fromEntries(ACCOUNT_KEYS.map((k) => [k, validateString(`accounts.${k}`, given[k], { max: 128, required: false }) ?? call.ctx.accountId]));
+  return Object.fromEntries(ACCOUNT_KEYS.map((k) => {
+    const id = validateString(`accounts.${k}`, given[k], { max: 128, required: false }) ?? call.ctx.accountId;
+    if (!isAccountId(id)) throw fail('VALIDATION', `accounts.${k}: must be an Atlassian account id.`);
+    return [k, id];
+  }));
 }
 
 /** Store demo defaults for every setup step except the Jira project (that needs a real project). */
