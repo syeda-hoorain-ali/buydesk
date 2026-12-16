@@ -68,3 +68,34 @@ The panel does not yet expose add/remove line buttons (only edit of existing lin
 - The manifest must point `jira:issuePanel`, `jira:globalPage`, `jira:adminPage` `resource.path` at `src/frontend/panel/index.jsx`, `src/frontend/page/index.jsx`, `src/frontend/admin/index.jsx`
   and give them a `resolver`. Chart components (`StackBarChart`) require a recent `@forge/react`.
 - The panel is hidden by label only if the manifest uses a `displayConditions` / JQL-style condition; otherwise it renders the "Not a BuyDesk request" empty state.
+
+## 6. Service changes from the review (service layer, Dec 2026)
+Shapes the UI/actions can now rely on (all additive unless marked **changed**):
+- **Display names**: `getRequestStatus` fills `request.requester.displayName`, `approvals[].approver.displayName` and
+  `approvals[].approverName`, `activity[].actorName` ('BuyDesk' for system events); `listRequests` fills `requests[].requester.displayName`;
+  `listMyApprovals` fills `approvals[].requester.displayName`; `getDashboard.waitingLong[].approverName`. `null` when Jira does not know the account.
+- `approvals[].approverUnavailable: true` on the open step when the Jira port reports the approver inactive (optional port `isAccountActive`).
+- **changed** `viewer.isFinance` is now "Finance for THIS request" (global Finance, or the request's cost center finance account).
+- `listRequests.filters.requester`: an account id (exact) or part of a display name.
+- **changed** `cancelRequest` on APPROVED/ORDERED requires `reason` (VALIDATION otherwise); the UI must send `{requestNo, reason}`.
+- `addRequestLine` accepts `clientRequestId`; a repeat returns `{duplicate:true, lineNo, total, version, warnings:[{rule:'DUPLICATE_CLIENT_REQUEST_ID'}]}`.
+- **changed** `updateRequest` while PENDING_APPROVAL: every edit (title, description, justification, needBy, line description/category too)
+  resets approvals (`approvalsReset:true`) and re-resolves the chain.
+- New `reassignStep {requestNo, approverAccountId, reason, stepNo?}` (Finance for the request or Jira admin; people only, not MCP)
+  -> `{requestNo, stepNo, role, approverAccountId, previousApproverAccountId}`.
+- **changed** `getBudgetStatus` -> FORBIDDEN for cost centers the caller does not own / belong to (by Jira group) / is finance for,
+  unless Procurement, global Finance or admin. Adds `hasBudget`, optional `carriedForwardFrom` ('2026-Q4') and
+  `warning:{rule:'BUDGET_NOT_SET'|'BUDGET_CARRIED_FORWARD', message}`. With no budget at all `budget`/`remaining` are `null`
+  and nothing counts as over budget.
+- **changed** `getDashboard`: non-privileged callers only see their own cost centers in `costCenters` and counts of requests they
+  can read in `byState`. Each cost center row has `hasBudget` and optional `carriedForwardFrom`.
+- `checkPolicy.budget` is `null` when the caller may not see that cost center's figures (the `overBudget` flag is still returned).
+- `exportAuditCsv {afterSeq?}` -> adds `truncated` and `nextAfterSeq` (20,000 rows per export; call again with `afterSeq` to continue).
+  Global Finance and admins only (a cost center finance account gets FORBIDDEN).
+- `compareQuotes` now counts toward the 30-per-10-minutes rate limit (it spends LLM quota).
+- Admin `saveSettings` step `costCenters`: each cost center may carry `budget` (current period) and/or
+  `budgets:[{period:'2027-Q1'|'2027-01', amount}]` (must match the period type). The list is complete: a cost center missing from it is
+  removed if no request uses it, otherwise VALIDATION names it. Owner/finance ids must be Atlassian account ids.
+  `saved` is now `{codes, removed}`. Step `roles` accepts `rawTextRetentionMonths` (1-120, default 12).
+- `getSettings.settings.costCenters[]` adds `budgets:[{period, amount}]` (last 12) and `budgetCarriedForwardFrom`.
+- Jobs: `sendApprovalReminders()` returns `{reminded, rawTextPurged}`; `repairJiraSync()` adds `repaired:[{requestNo, action}]`.

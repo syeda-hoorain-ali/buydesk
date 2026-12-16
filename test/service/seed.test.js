@@ -1,7 +1,7 @@
 // Seed data (spec section 3): figures must come out exactly as stated.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MAYA, PRIYA, OMAR, STRANGER, as, data, demoInstall, freshInstall } from './helpers.js';
+import { MAYA, PRIYA, OMAR, SANA, STRANGER, as, data, demoInstall, freshInstall } from './helpers.js';
 
 test('seed produces the Design, Engineering and Marketing figures of spec section 3', async () => {
   const { services } = await demoInstall();
@@ -11,12 +11,12 @@ test('seed produces the Design, Engineering and Marketing figures of spec sectio
     MKT: { budget: 15000, spent: 12800, committed: 1500, remaining: 700 },
   };
   for (const [code, figures] of Object.entries(expected)) {
-    const b = data(await services.getBudgetStatus(as(MAYA), { costCenter: code }));
+    const b = data(await services.getBudgetStatus(as(SANA), { costCenter: code })); // Finance sees every cost center
     assert.deepEqual({ budget: b.budget, spent: b.spent, committed: b.committed, remaining: b.remaining }, figures, code);
     assert.equal(b.currency, 'USD');
     assert.equal(b.period, '2026-Q4');
   }
-  const dash = data(await services.getDashboard(as(MAYA), {}));
+  const dash = data(await services.getDashboard(as(SANA), {}));
   assert.deepEqual(dash.costCenters.map((c) => [c.code, c.spent, c.committed]), [['DESIGN', 11200, 4300], ['ENG', 18500, 6000], ['MKT', 12800, 1500]]);
   assert.equal(dash.costCenters.find((c) => c.code === 'MKT').nearLimit, true);
 });

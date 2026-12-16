@@ -7,7 +7,8 @@ import { SQLITE_SCHEMA } from '../../src/db/schema.sqlite.js';
 import { MYSQL_SCHEMA } from '../../src/db/schema.mysql.js';
 import { createForgeDb } from '../../src/db/forgeDb.js';
 import { runMigrations } from '../../src/db/migrate.js';
-import { fromDbTime, toDbTime } from '../../src/db/port.js';
+import { fromDbTime, isDuplicateKeyError, startOfNextDay, toDbTime } from '../../src/db/port.js';
+import { assertDatetimeParam, changedRowsUpdate, createMysqlLikeDb } from './mysqlLikeDb.js';
 
 const NOW = new Date('2026-12-16T10:00:00.000Z');
 
@@ -102,13 +103,30 @@ test('audit repo is append-only and ordered by seq', async () => {
   assert.equal(await repos.audit.countWritesSince('maya', new Date(NOW.getTime() - 60_000)), 2);
 });
 
-test('outbox: due items, retry and done', async () => {
+test('outbox: claim (CAS), retry with backoff, expired lease, done', async () => {
   const { repos } = setup();
+  const later = (ms) => new Date(NOW.getTime() + ms);
   await repos.outbox.insert({ id: 'o1', requestId: 'r1', kind: 'label', payload: { state: 'DRAFT' }, createdAt: NOW });
-  assert.equal((await repos.outbox.listDue(NOW)).length, 1);
-  await repos.outbox.markAttemptFailed('o1', { attempts: 1, nextAttemptAt: new Date(NOW.getTime() + 60_000), error: 'boom' });
+  const [row] = await repos.outbox.listDue(NOW);
+  assert.equal(row.attempts, 0);
+  // Two workers read the same row: only one claim wins.
+  assert.equal(await repos.outbox.claim(row, NOW, later(300_000)), true);
+  assert.equal(await repos.outbox.claim(row, NOW, later(300_000)), false);
+  assert.equal((await repos.outbox.getById('o1')).status, 'sending');
+  assert.equal((await repos.outbox.listDue(NOW)).length, 0); // leased
+  await repos.outbox.markAttemptFailed('o1', { attempts: 1, nextAttemptAt: later(60_000), error: 'boom' });
   assert.equal((await repos.outbox.listDue(NOW)).length, 0);
+  const retry = (await repos.outbox.listDue(later(60_000)))[0];
+  assert.equal(retry.status, 'pending');
+  assert.equal(await repos.outbox.claim(retry, later(60_000), later(400_000)), true);
+  // The worker died: after the lease the row is due again and can be re-claimed.
+  const expired = (await repos.outbox.listDue(later(400_000)))[0];
+  assert.equal(expired.status, 'sending');
+  assert.equal(await repos.outbox.claim(expired, later(400_000), later(700_000)), true);
+  // The dead worker's late outcome (attempts 2) cannot overwrite the new attempt (3).
   await repos.outbox.markDone('o1', 2);
+  assert.equal((await repos.outbox.getById('o1')).status, 'sending');
+  await repos.outbox.markDone('o1', 3);
   assert.equal((await repos.outbox.getById('o1')).status, 'done');
 });
 
@@ -145,4 +163,132 @@ test('forge adapter maps rows and affectedRows; migrations enqueue every stateme
   const enqueued = [];
   const runner = { enqueue(n) { enqueued.push(n); return this; }, async run() { return enqueued; } };
   assert.equal((await runMigrations(runner)).length, MYSQL_SCHEMA.length);
+});
+
+// ---------------------------------------------------------------------------
+// MySQL/TiDB semantics (review fixes): changed-rows affectedRows, strict
+// DATETIME literals, upserts, half-open date ranges, audit seq without a
+// shared counter row, and the compare-and-swap helpers.
+// ---------------------------------------------------------------------------
+
+function mysqlSetup() {
+  const db = createMysqlLikeDb();
+  return { db, repos: createRepos(db) };
+}
+
+test('mysql-like fake: UPDATE counts changed rows only; DATETIME literals are strict', async () => {
+  const { db } = mysqlSetup();
+  await db.exec('INSERT INTO counters (name, value) VALUES (?, ?)', ['x', 1]);
+  assert.equal((await db.exec('UPDATE counters SET value = ? WHERE name = ?', [1, 'x'])).affectedRows, 0); // same value
+  assert.equal((await db.exec('UPDATE counters SET value = ? WHERE name = ?', [2, 'x'])).affectedRows, 1);
+  assert.equal((await db.exec('UPDATE counters SET value = value + 1 WHERE name = ?', ['x'])).affectedRows, 1);
+  assert.deepEqual(changedRowsUpdate('UPDATE t SET a = ?, b = NULL WHERE id = ?', [1, 'k']).params, [1, 'k', 1]);
+  assert.throws(() => assertDatetimeParam('2026-12-31 99'), /Incorrect datetime/);
+  assert.throws(() => assertDatetimeParam('2026-02-30 00:00:00.000'), /Incorrect datetime/);
+  assert.doesNotThrow(() => assertDatetimeParam('2026-12-31 23:59:59.999'));
+  assert.doesNotThrow(() => assertDatetimeParam('2026-12-31')); // a DATE, not a DATETIME
+  await assert.rejects(() => db.query('SELECT * FROM requests WHERE created_at < ?', ['2026-12-31 99']));
+});
+
+test('date ranges are half-open with valid DATETIME bounds (inclusive end day)', async () => {
+  const { repos } = mysqlSetup();
+  assert.equal(startOfNextDay('2026-12-31'), '2027-01-01 00:00:00.000');
+  assert.equal(startOfNextDay('2028-02-28'), '2028-02-29 00:00:00.000');
+  await repos.requests.insert(baseRequest({ submittedAt: '2026-12-31T23:59:59.999Z', status: 'APPROVED', createdAt: new Date('2026-12-31T23:59:59.999Z') }));
+  await repos.requests.insert(baseRequest({ id: 'r2', requestNo: 'BD-0002', submittedAt: '2027-01-01T00:00:00.000Z', status: 'APPROVED', createdAt: new Date('2027-01-01T00:00:00.000Z') }));
+  await repos.requests.insert(baseRequest({ id: 'r3', requestNo: 'BD-0003', submittedAt: '2026-10-01T00:00:00.000Z', status: 'APPROVED', createdAt: new Date('2026-10-01T00:00:00.000Z') }));
+  const q4 = await repos.requests.listSubmittedBetween('cc1', '2026-10-01', '2026-12-31');
+  assert.deepEqual(q4.map((r) => r.requestNo).sort(), ['BD-0001', 'BD-0003']);
+  assert.deepEqual((await repos.requests.listSubmittedBetween(null, '2027-01-01', '2027-03-31')).map((r) => r.requestNo), ['BD-0002']);
+  assert.deepEqual((await repos.requests.list({ from: '2026-12-31', to: '2026-12-31' })).map((r) => r.requestNo), ['BD-0001']);
+  assert.deepEqual((await repos.requests.list({ costCenterIds: [] })), []);
+  assert.equal((await repos.requests.list({ costCenterIds: ['cc1'] })).length, 3);
+  assert.equal((await repos.requests.list({ updatedBefore: new Date('2027-01-01T00:00:00.000Z') })).length, 2);
+});
+
+test('upserts survive re-saving identical data on MySQL (affectedRows 0 must not INSERT again)', async () => {
+  const { repos } = mysqlSetup();
+  const b = { id: 'b1', costCenterId: 'cc1', periodStart: '2026-10-01', periodEnd: '2026-12-31', amountMinor: 100 };
+  await repos.budgets.upsert(b);
+  await repos.budgets.upsert({ ...b, id: 'b2' }); // identical data: UPDATE changes 0 rows
+  await repos.budgets.upsert({ ...b, id: 'b3', amountMinor: 200 });
+  assert.equal((await repos.budgets.listByCostCenter('cc1')).length, 1);
+  assert.equal((await repos.budgets.get('cc1', '2026-10-01')).amountMinor, 200);
+  await repos.settings.set('project', { projectKey: 'BUY' }, NOW);
+  await repos.settings.set('project', { projectKey: 'BUY' }, NOW); // identical value and time
+  assert.deepEqual(await repos.settings.get('project'), { projectKey: 'BUY' });
+  // Carry-forward lookup: newest budget on or before a period.
+  assert.equal((await repos.budgets.getLatestOnOrBefore('cc1', '2027-01-01')).periodStart, '2026-10-01');
+  assert.equal(await repos.budgets.getLatestOnOrBefore('cc1', '2026-07-01'), null);
+  await repos.budgets.deleteByCostCenter('cc1');
+  assert.equal(await repos.budgets.get('cc1', '2026-10-01'), null);
+});
+
+test('audit seq needs no shared counter row and keeps order; pages by seq', async () => {
+  const { db, repos } = mysqlSetup();
+  for (let i = 0; i < 5; i += 1) {
+    await repos.audit.append({ requestId: 'r1', at: NOW, actorAccountId: 'maya', source: 'panel', eventType: `E${i}`, payload: {} });
+  }
+  assert.equal((await db.query("SELECT * FROM counters WHERE name = 'audit'", [])).length, 0);
+  const all = await repos.audit.listPage(0, 1000);
+  assert.deepEqual(all.map((e) => e.eventType), ['E0', 'E1', 'E2', 'E3', 'E4']);
+  assert.ok(all.every((e, i) => i === 0 || e.seq > all[i - 1].seq));
+  assert.ok(all.every((e) => Number.isSafeInteger(e.seq)));
+  const page2 = await repos.audit.listPage(all[1].seq, 2);
+  assert.deepEqual(page2.map((e) => e.eventType), ['E2', 'E3']);
+  // A seq clash (another container picked the same value) is retried, not lost.
+  const clash = createRepos({
+    query: db.query,
+    async exec(sql, params) {
+      if (sql.startsWith('INSERT INTO audit_events') && !clash.failed) {
+        clash.failed = true;
+        throw new Error('Duplicate entry for key uq_audit_seq');
+      }
+      return db.exec(sql, params);
+    },
+  });
+  await clash.audit.append({ at: NOW, actorAccountId: 'maya', source: 'panel', eventType: 'AFTER_CLASH' });
+  assert.equal((await repos.audit.listPage(0, 1000)).at(-1).eventType, 'AFTER_CLASH');
+  assert.equal(isDuplicateKeyError(new Error('UNIQUE constraint failed: x')), true);
+  assert.equal(isDuplicateKeyError(new Error('timeout')), false);
+});
+
+test('compare-and-swap helpers: steps, reminders, issue key; line idempotency key; raw text purge', async () => {
+  const { repos } = mysqlSetup();
+  await repos.approvalSteps.insert({ id: 's1', requestId: 'r1', roundNo: 1, stepNo: 1, role: 'owner', approverId: 'omar', status: 'open', openedAt: NOW });
+  assert.equal(await repos.approvalSteps.updateIfStatus('s1', 'open', { status: 'approved', decidedBy: 'x' }, 'someone-else'), false);
+  assert.equal(await repos.approvalSteps.updateIfStatus('s1', 'open', { status: 'approved', decidedBy: 'omar' }, 'omar'), true);
+  assert.equal(await repos.approvalSteps.updateIfStatus('s1', 'open', { status: 'rejected' }), false); // already decided
+  await repos.approvalSteps.insert({ id: 's2', requestId: 'r1', roundNo: 1, stepNo: 2, role: 'finance', approverId: 'sana', status: 'open', openedAt: NOW });
+  assert.equal(await repos.approvalSteps.claimReminder('s2', null, NOW), true);
+  assert.equal(await repos.approvalSteps.claimReminder('s2', null, NOW), false); // the overlapping run loses
+  const later = new Date(NOW.getTime() + 1000);
+  assert.equal(await repos.approvalSteps.claimReminder('s2', NOW.toISOString(), later), true);
+
+  await repos.requests.insert(baseRequest());
+  assert.equal(await repos.requests.setIssueKeyIfMissing('r1', 'buy-1', NOW), true);
+  assert.equal(await repos.requests.setIssueKeyIfMissing('r1', 'BUY-2', NOW), false);
+  const r = await repos.requests.getById('r1');
+  assert.equal(r.issueKey, 'BUY-1');
+  assert.equal(r.version, 1); // storing the key never bumps the version
+  assert.equal(await repos.requests.countByCostCenter('cc1'), 1);
+
+  await repos.lines.insert({ id: 'l1', requestId: 'r1', lineNo: 1, description: 'A', quantity: 1, unitPriceMinor: 1, clientRequestId: 'k-1' });
+  assert.equal((await repos.lines.getByClientRequestId('r1', 'k-1')).id, 'l1');
+  await assert.rejects(() => repos.lines.insert({ id: 'l2', requestId: 'r1', lineNo: 2, description: 'A', quantity: 1, unitPriceMinor: 1, clientRequestId: 'k-1' }));
+  await repos.lines.insert({ id: 'l3', requestId: 'r1', lineNo: 3, description: 'B', quantity: 1, unitPriceMinor: 1 });
+  await repos.lines.insert({ id: 'l4', requestId: 'r1', lineNo: 4, description: 'C', quantity: 1, unitPriceMinor: 1 }); // NULL keys never clash
+
+  await repos.quotes.insert({ id: 'q1', requestId: 'r1', vendor: 'A', totalMinor: 1, deliveryDays: 1, addedBy: 'maya', createdAt: NOW, rawText: 'pasted' });
+  assert.equal(await repos.quotes.purgeRawText(later), 0); // request is not terminal
+  await repos.requests.update('r1', 1, { status: 'CLOSED' }, NOW);
+  assert.equal(await repos.quotes.purgeRawText(NOW), 0); // changed at NOW, not before
+  assert.equal(await repos.quotes.purgeRawText(later), 1);
+  assert.equal((await repos.quotes.getById('q1')).rawText, null);
+
+  await repos.costCenters.insert({ id: 'cc9', code: 'ops', name: 'Ops', ownerAccountId: 'o' });
+  await repos.costCenters.setGroups('cc9', ['ops']);
+  await repos.costCenters.delete('cc9');
+  assert.equal(await repos.costCenters.getByCode('OPS'), null);
+  assert.equal((await repos.costCenters.listGroups()).length, 0);
 });

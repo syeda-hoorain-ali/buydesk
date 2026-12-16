@@ -148,9 +148,9 @@ test('AC-08: a material edit while pending resets approvals and supersedes old d
   assert.ok(view.activity.some((a) => a.eventType === 'APPROVALS_RESET'));
   assert.match(jira.issues.get(draft.issueKey).comments.at(-1).text, /needs your approval again/);
 
-  // A non-material edit (title) does not reset anything.
+  // While pending, even a title edit resets the chain: approvers approved what they saw (review #8).
   const titled = data(await services.updateRequest(as(MAYA), { requestNo: draft.requestNo, expectedVersion: view.request.version, fields: { title: 'Laptops (6)' } }));
-  assert.equal(titled.approvalsReset, false);
+  assert.equal(titled.approvalsReset, true);
 });
 
 test('request changes sends it back; the requester edits and resubmits into a new round', async () => {
