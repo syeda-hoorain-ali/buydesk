@@ -6,7 +6,8 @@
   "private": true,
   "scripts": {
     "lint": "eslint src/**/*",
-    "test": "node --test \"test/**/*.test.js\""
+    "test": "node --test \"test/**/*.test.js\"",
+    "build:manifest": "node scripts/build-manifest.js"
   },
   "devDependencies": {
     "eslint": "^8.56.0",

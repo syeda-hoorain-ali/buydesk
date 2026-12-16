@@ -117,6 +117,10 @@ ${actionYaml}
   sql:
     - key: buydesk-db
       engine: mysql
+  llm:
+    - key: buydesk-llm
+      model:
+        - claude
   function:
 ${functionYaml}
 resources:
