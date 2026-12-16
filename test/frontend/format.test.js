@@ -1,0 +1,103 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildFilters, chartRows, commentRequired, describeAction, describeError, formatDate, formatMoney,
+  parseAmount, sourceMeta, stateMeta, stepStatusText,
+} from '../../src/frontend/shared/format.js';
+import { buildActionCall, toResult, validateQuote, validateReceipt } from '../../src/frontend/shared/actions.js';
+import { normalizeStatus, outstandingQty, sortApprovals } from '../../src/frontend/shared/normalize.js';
+
+test('formatMoney formats currency and handles blanks', () => {
+  assert.equal(formatMoney(1250, 'USD', 'en-US'), '$1,250.00');
+  assert.equal(formatMoney(null), '-');
+  assert.equal(formatMoney('abc'), '-');
+  assert.equal(formatMoney(5, 'NOT_A_CODE', 'en-US'), '5.00 NOT_A_CODE');
+});
+
+test('formatDate keeps date-only values on the same calendar day', () => {
+  assert.match(formatDate('2026-03-05', 'en-US'), /Mar 5, 2026/);
+  assert.equal(formatDate(null), '-');
+  assert.equal(formatDate('garbage'), 'garbage');
+});
+
+test('stateMeta and sourceMeta always give an icon or label, never colour alone', () => {
+  assert.equal(stateMeta('APPROVED').text, '✔ Approved');
+  assert.match(stateMeta('NOPE').text, /NOPE/);
+  assert.equal(sourceMeta('panel').label, 'Person');
+  assert.equal(sourceMeta('mcp').label, 'MCP');
+  assert.match(stepStatusText('done'), /Approved/);
+});
+
+test('describeError always includes the code', () => {
+  assert.equal(describeError({ code: 'FORBIDDEN', message: 'No.' }).text, 'No. (FORBIDDEN)');
+  assert.match(describeError(null).text, /UNKNOWN/);
+});
+
+test('commentRequired follows FR-15 and the over-budget rule', () => {
+  assert.equal(commentRequired('reject', false), true);
+  assert.equal(commentRequired('request_changes', false), true);
+  assert.equal(commentRequired('approve', false), false);
+  assert.equal(commentRequired('approve', true), true);
+});
+
+test('describeAction restates number, total and effect', () => {
+  const d = describeAction('submit', { requestNo: 'BD-0009', total: 6250, currency: 'USD', budget: { overBudget: true, amountOver: 1750, after: -1750 } });
+  assert.match(d.title, /BD-0009/);
+  assert.ok(d.lines.some((l) => l.includes('BD-0009') && l.includes('6,250')));
+  assert.ok(d.lines.some((l) => l.startsWith('Effect:')));
+  assert.ok(d.lines.some((l) => l.includes('over the remaining budget')));
+});
+
+test('buildFilters drops empty values', () => {
+  assert.deepEqual(buildFilters({ state: 'DRAFT', source: '', requester: '  ', from: null, to: '2026-01-01' }), { state: 'DRAFT', to: '2026-01-01' });
+});
+
+test('chartRows makes long-form rows and clamps remaining at zero', () => {
+  const rows = chartRows([{ code: 'D', name: 'Design', spent: 10, committed: 5, remaining: -3 }]);
+  assert.equal(rows.length, 3);
+  assert.deepEqual(rows[2], { costCenter: 'Design (D)', series: 'Remaining', amount: 0 });
+});
+
+test('parseAmount', () => {
+  assert.equal(parseAmount('1,250.50'), 1250.5);
+  assert.ok(Number.isNaN(parseAmount('12a')));
+  assert.ok(Number.isNaN(parseAmount('')));
+});
+
+test('toResult normalises resolver output', () => {
+  assert.deepEqual(toResult({ ok: true, data: 1 }), { ok: true, data: 1 });
+  assert.equal(toResult({ ok: false, error: { code: 'X', message: 'm' } }).error.code, 'X');
+  assert.equal(toResult(undefined).error.code, 'EMPTY_RESPONSE');
+  assert.deepEqual(toResult({ a: 1 }), { ok: true, data: { a: 1 } });
+});
+
+test('buildActionCall maps actions to service methods without identity', () => {
+  assert.deepEqual(buildActionCall('submit', 'BD-1', { selectedQuoteId: 'q1' }), { method: 'submitRequest', payload: { requestNo: 'BD-1', confirm: true, selectedQuoteId: 'q1' } });
+  assert.deepEqual(buildActionCall('reject', 'BD-1', { comment: ' no ' }).payload, { requestNo: 'BD-1', decision: 'reject', comment: 'no', confirm: true });
+  assert.equal(buildActionCall('create_po', 'BD-1').method, 'createPurchaseOrder');
+  assert.throws(() => buildActionCall('bogus', 'BD-1'));
+  for (const a of ['submit', 'approve', 'create_po']) assert.equal('accountId' in buildActionCall(a, 'BD-1').payload, false);
+});
+
+test('validateQuote and validateReceipt', () => {
+  assert.deepEqual(Object.keys(validateQuote({ vendor: '', total: '0', deliveryDays: '1.5' })).sort(), ['deliveryDays', 'total', 'vendor']);
+  assert.deepEqual(validateQuote({ vendor: 'A', total: '1,200', deliveryDays: '14' }), {});
+  assert.ok(validateReceipt({ quantity: '0' }, 5));
+  assert.ok(validateReceipt({ quantity: '6' }, 5));
+  assert.equal(validateReceipt({ quantity: '5' }, 5), null);
+});
+
+test('normalizeStatus tolerates a sparse payload', () => {
+  const s = normalizeStatus({ request: { requestNo: 'BD-1', lines: [{ lineNo: 1 }] } });
+  assert.equal(s.lines.length, 1);
+  assert.deepEqual(s.quotes, []);
+  assert.equal(s.currency, 'USD');
+  assert.equal(normalizeStatus(null).activity.length, 0);
+  assert.equal(normalizeStatus({ activity: Array.from({ length: 15 }, (_, i) => i) }).activity.length, 10);
+});
+
+test('sortApprovals and outstandingQty', () => {
+  assert.deepEqual(sortApprovals([{ step: 2 }, { step: 1 }]).map((a) => a.step), [1, 2]);
+  assert.equal(outstandingQty({ quantity: 5, received: 2 }), 3);
+  assert.equal(outstandingQty({ ordered: 5, received: 9 }), 0);
+});

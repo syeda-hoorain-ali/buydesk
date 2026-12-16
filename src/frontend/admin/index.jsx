@@ -27,9 +27,8 @@ import ForgeReconciler, {
   UserPicker,
 } from '@forge/react';
 import { callService, useService } from '../shared/hooks.js';
-import { ErrorBanner, Loading } from '../shared/components.jsx';
-import { ConfirmModal } from '../shared/components.jsx';
-import { describeError, formatMoney, parseAmount, roleLabel } from '../shared/format.js';
+import { ConfirmModal, ErrorBanner, Loading } from '../shared/components.jsx';
+import { formatMoney, parseAmount, roleLabel } from '../shared/format.js';
 import {
   buildPolicyPayload,
   parseList,
@@ -539,6 +538,3 @@ ForgeReconciler.render(
     <App />
   </React.StrictMode>
 );
-
-// describeError is re-exported for ad-hoc debugging in the browser console.
-export { describeError };
