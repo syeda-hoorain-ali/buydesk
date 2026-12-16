@@ -1,0 +1,37 @@
+// Guards the platform limits and the "agents prepare, people decide" rule (FR-25, FR-26).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { ACTIONS, MCP_TOOL_KEYS } from '../../src/forge/actionCatalog.js';
+
+test('12 actions, 7 MCP tools', () => {
+  assert.equal(ACTIONS.length, 12);
+  assert.equal(MCP_TOOL_KEYS.length, 7);
+});
+
+test('no MCP tool can submit, approve, reject, order or receive (FR-26)', () => {
+  const forbidden = ['submit-request', 'decide-request', 'create-purchase-order', 'record-receipt', 'add-quote'];
+  for (const key of forbidden) assert.ok(!MCP_TOOL_KEYS.includes(key), `${key} must not be an MCP tool`);
+});
+
+test('platform limits: <=10 inputs, flat types, key under 64 chars, only allowed input types', () => {
+  for (const a of ACTIONS) {
+    assert.ok(Object.keys(a.inputs).length <= 10, `${a.key} has too many inputs`);
+    assert.ok(a.key.length < 64);
+    for (const d of Object.values(a.inputs)) assert.ok(['string', 'integer', 'number', 'boolean'].includes(d.type));
+  }
+});
+
+test('write actions that spend or decide require confirm', () => {
+  for (const key of ['submit-request', 'decide-request', 'create-purchase-order']) {
+    assert.equal(ACTIONS.find((a) => a.key === key).inputs.confirm.required, true);
+  }
+});
+
+test('generated manifest matches the catalog (run npm run build:manifest if this fails)', () => {
+  const manifest = readFileSync(new URL('../../manifest.yml', import.meta.url), 'utf8');
+  for (const a of ACTIONS) assert.match(manifest, new RegExp(`- key: ${a.key}\\b`));
+  const mcpBlock = manifest.split('rovo:mcp:')[1].split('action:')[0];
+  for (const k of MCP_TOOL_KEYS) assert.match(mcpBlock, new RegExp(`- ${k}\\b`));
+  assert.ok(!/submit-request/.test(mcpBlock));
+});
