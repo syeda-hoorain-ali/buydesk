@@ -30,9 +30,13 @@ import { callService, useService } from '../shared/hooks.js';
 import { ConfirmModal, ErrorBanner, Loading } from '../shared/components.jsx';
 import { formatMoney, parseAmount, roleLabel } from '../shared/format.js';
 import {
+  DEMO_ACCOUNT_ROLES,
+  buildCostCentersPayload,
   buildPolicyPayload,
-  parseList,
+  buildRolesPayload,
+  buildSeedPayload,
   setupProgress,
+  validatePreviewAmount,
   validateCostCenters,
   validateCurrencyStep,
   validatePolicyStep,
@@ -140,7 +144,8 @@ const CurrencyStep = ({ initial, onSaved }) => {
 /* ---------------------------------------------------------------------------
  * Step 3: Cost centers
  * ------------------------------------------------------------------------- */
-const blankCenter = () => ({ code: '', name: '', ownerAccountId: '', financeAccountId: '', groups: '', budget: '' });
+// `saved` marks rows the server already knows; removing one deactivates it on the server.
+const blankCenter = () => ({ code: '', name: '', ownerAccountId: '', financeAccountId: '', groups: '', budget: '', period: '', saved: false });
 
 const CostCentersStep = ({ initial, currency, onSaved }) => {
   const [rows, setRows] = useState(
@@ -150,25 +155,54 @@ const CostCentersStep = ({ initial, currency, onSaved }) => {
       ownerAccountId: c.ownerAccountId || '',
       financeAccountId: c.financeAccountId || '',
       groups: (c.groups || []).join(', '),
-      budget: c.budget === undefined ? '' : String(c.budget),
+      budget: c.budget === undefined || c.budget === null ? '' : String(c.budget),
+      period: c.period || '', // the budget period getSettings reported, e.g. 2027-Q1
+      saved: true,
     }))
   );
+  // Index of a saved row the admin asked to remove (waits for confirmation).
+  const [removing, setRemoving] = useState(null);
+  const [removeState, setRemoveState] = useState({ busy: false, error: null });
   const setRow = (i, k) => (v) => setRows((prev) => prev.map((r, idx) => (idx === i ? { ...r, [k]: v } : r)));
   const s = useStepSave(
     'costCenters',
     () => validateCostCenters(rows),
-    () => ({
-      costCenters: rows.map((r) => ({
-        code: r.code.trim().toUpperCase(),
-        name: r.name.trim(),
-        ownerAccountId: r.ownerAccountId,
-        financeAccountId: r.financeAccountId || undefined,
-        groups: parseList(r.groups),
-        budget: parseAmount(r.budget),
-      })),
-    }),
+    () => buildCostCentersPayload(rows),
     onSaved
   );
+
+  /**
+   * Remove a row. A row that was never saved only disappears from the form.
+   * A saved row must also disappear on the server, so we save the remaining
+   * list straight away: the server deactivates every code that is missing.
+   * (Deactivated cost centers keep their history; no request is deleted.)
+   */
+  const removeRow = (i) => {
+    if (!rows[i].saved) {
+      setRows((prev) => prev.filter((_, idx) => idx !== i));
+      return;
+    }
+    setRemoveState({ busy: false, error: null });
+    setRemoving(i);
+  };
+  const confirmRemove = async () => {
+    const remaining = rows.filter((_, idx) => idx !== removing);
+    const errors = validateCostCenters(remaining);
+    if (errors.length) {
+      setRemoveState({ busy: false, error: { code: 'VALIDATION', message: `Fix the other cost centers first: ${errors.join(' ')}` } });
+      return;
+    }
+    setRemoveState({ busy: true, error: null });
+    const res = await callService('saveSettings', { step: 'costCenters', payload: buildCostCentersPayload(remaining) });
+    if (!res.ok) {
+      setRemoveState({ busy: false, error: res.error });
+      return;
+    }
+    setRows(remaining);
+    setRemoving(null);
+    setRemoveState({ busy: false, error: null });
+    onSaved();
+  };
   return (
     <Stack space="space.200">
       <Text>
@@ -183,6 +217,7 @@ const CostCentersStep = ({ initial, currency, onSaved }) => {
             <Field label="Code" value={r.code} onChange={setRow(i, 'code')} placeholder="DESIGN" />
             <Field label="Name" value={r.name} onChange={setRow(i, 'name')} />
             <Field label={`Budget per period (${currency})`} value={r.budget} onChange={setRow(i, 'budget')} />
+            <Field label="Budget period" value={r.period} onChange={setRow(i, 'period')} placeholder="2027-Q1" help="Blank = the current period." />
           </Inline>
           <Inline space="space.100" shouldWrap>
             <UserPicker
@@ -201,7 +236,7 @@ const CostCentersStep = ({ initial, currency, onSaved }) => {
           <Field label="Jira groups (comma separated)" value={r.groups} onChange={setRow(i, 'groups')} help="Members of these groups default to this cost center." />
           {rows.length > 1 ? (
             <Inline>
-              <Button appearance="subtle" onClick={() => setRows((prev) => prev.filter((_, idx) => idx !== i))}>
+              <Button appearance="subtle" onClick={() => removeRow(i)}>
                 Remove cost center {i + 1}
               </Button>
             </Inline>
@@ -212,6 +247,23 @@ const CostCentersStep = ({ initial, currency, onSaved }) => {
         <Button onClick={() => setRows((prev) => [...prev, blankCenter()])}>Add cost center</Button>
       </Inline>
       <SaveBar onSave={s.save} busy={s.busy} saved={s.saved} error={s.error} errors={s.errors} />
+      {removing !== null ? (
+        <ConfirmModal
+          summary={{
+            title: `Remove cost center ${rows[removing].code || removing + 1}?`,
+            lines: [
+              'Effect: the cost center is deactivated now and can no longer be chosen for new requests.',
+              'Existing requests and their history are kept. Other unsaved edits on this tab are saved too.',
+            ],
+            confirmLabel: 'Remove and save',
+          }}
+          busy={removeState.busy}
+          error={removeState.error}
+          danger
+          onCancel={() => setRemoving(null)}
+          onConfirm={confirmRemove}
+        />
+      ) : null}
     </Stack>
   );
 };
@@ -236,11 +288,12 @@ const PolicyStep = ({ initial, currency, centers, onSaved }) => {
   const [pv, setPv] = useState({ amount: '', costCenter: centers[0] ? centers[0].code : '', category: '' });
   const [pvState, setPvState] = useState({ busy: false, data: null, error: null });
   const preview = async () => {
-    const amount = parseAmount(pv.amount);
-    if (!(amount >= 0)) {
-      setPvState({ busy: false, data: null, error: { code: 'VALIDATION', message: 'Enter an amount of 0 or more.' } });
+    const amountError = validatePreviewAmount(pv.amount);
+    if (amountError) {
+      setPvState({ busy: false, data: null, error: { code: 'VALIDATION', message: amountError } });
       return;
     }
+    const amount = parseAmount(pv.amount);
     setPvState({ busy: true, data: null, error: null });
     const res = await callService('checkPolicy', { costCenter: pv.costCenter, totalAmount: amount, category: pv.category.trim() || undefined, quoteCount: 0 });
     setPvState({ busy: false, data: res.ok ? res.data : null, error: res.ok ? null : res.error });
@@ -328,15 +381,7 @@ const RolesStep = ({ initial, onSaved }) => {
   const s = useStepSave(
     'roles',
     () => validateRolesStep(f),
-    () => ({
-      procurementGroup: f.procurementGroup.trim(),
-      financeGroup: f.financeGroup.trim() || undefined,
-      defaultFinanceAccountId: f.defaultFinanceAccountId,
-      securityAccountId: f.securityAccountId || undefined,
-      executiveAccountId: f.executiveAccountId || undefined,
-      reminderHours: Number(f.reminderHours),
-      matchTolerancePct: Number(f.matchTolerancePct),
-    }),
+    () => buildRolesPayload(f),
     onSaved
   );
   const picker = (label, key) => (
@@ -385,11 +430,13 @@ const DemoBox = ({ onChanged, disabled }) => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [done, setDone] = useState(null);
+  // Demo people: role key -> accountId. Empty roles are filled with the current admin by the server.
+  const [people, setPeople] = useState({});
 
   const run = async () => {
     setBusy(true);
     setError(null);
-    const res = await callService(action === 'seed' ? 'seedDemoData' : 'removeDemoData', {});
+    const res = action === 'seed' ? await callService('seedDemoData', buildSeedPayload(people)) : await callService('removeDemoData', {});
     setBusy(false);
     if (res.ok) {
       setDone(action === 'seed' ? '✔ Demo data loaded.' : '✔ Demo data removed.');
@@ -411,6 +458,18 @@ const DemoBox = ({ onChanged, disabled }) => {
         Demo data
       </Heading>
       <Text>Load sample cost centers and requests for a demo, or remove them again.</Text>
+      <Text color="color.text.subtle">Choose who plays each demo role. Any role left empty is played by you.</Text>
+      <Inline space="space.100" shouldWrap>
+        {DEMO_ACCOUNT_ROLES.map(({ key, label }) => (
+          <UserPicker
+            key={key}
+            label={`${label} (optional)`}
+            name={`demo-${key}`}
+            placeholder="You"
+            onChange={(u) => setPeople((p) => ({ ...p, [key]: u && u.id ? u.id : '' }))}
+          />
+        ))}
+      </Inline>
       <Inline space="space.100">
         <Button onClick={() => setAction('seed')} isDisabled={disabled}>
           Load demo data

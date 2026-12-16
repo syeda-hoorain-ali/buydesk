@@ -46,6 +46,9 @@ export function validateCostCenters(rows) {
     if (!String(r.name || '').trim()) errors.push(`Cost center ${n}: name is required.`);
     if (!r.ownerAccountId) errors.push(`Cost center ${n}: choose an owner.`);
     if (!(parseAmount(r.budget) >= 0)) errors.push(`Cost center ${n}: budget must be a number of 0 or more.`);
+    // The budget period is optional (blank = current period) but must look like 2027-Q1 or 2027-02.
+    const period = String(r.period || '').trim();
+    if (period && !/^\d{4}-(Q[1-4]|0[1-9]|1[0-2])$/i.test(period)) errors.push(`Cost center ${n}: budget period must look like 2027-Q1 or 2027-02.`);
   });
   return errors;
 }
@@ -110,4 +113,79 @@ export function setupProgress(steps) {
   const keys = Object.keys(STEP_TITLES);
   const missing = keys.filter((k) => !(steps && steps[k])).map((k) => STEP_TITLES[k]);
   return { done: keys.length - missing.length, total: keys.length, complete: missing.length === 0, missing };
+}
+
+/**
+ * Optional text/account values: a cleared field is sent as '' (never undefined),
+ * because JSON drops undefined keys and the server would then keep the OLD
+ * value. The server reads '' as "clear this setting".
+ */
+const optional = (v) => (v === undefined || v === null ? '' : String(v).trim());
+
+/**
+ * Turn the cost-center form rows into the saveSettings payload.
+ * The budget is sent with the period it belongs to, {period, amount}, where
+ * period is a label such as 2027-Q1 or 2027-02 ('' = the current period).
+ * Codes that are no longer in the list are deactivated by the server.
+ *
+ * @param {{code:string,name:string,ownerAccountId:string,financeAccountId?:string,groups:string,budget:string,period?:string}[]} rows
+ */
+export function buildCostCentersPayload(rows) {
+  return {
+    costCenters: rows.map((r) => ({
+      code: String(r.code || '').trim().toUpperCase(),
+      name: String(r.name || '').trim(),
+      ownerAccountId: r.ownerAccountId,
+      financeAccountId: optional(r.financeAccountId),
+      groups: parseList(r.groups),
+      budget: { period: optional(r.period), amount: parseAmount(r.budget) },
+    })),
+  };
+}
+
+/** Turn the roles form into the saveSettings payload (cleared optionals = ''). */
+export function buildRolesPayload(f) {
+  return {
+    procurementGroup: String(f.procurementGroup || '').trim(),
+    financeGroup: optional(f.financeGroup),
+    defaultFinanceAccountId: f.defaultFinanceAccountId,
+    securityAccountId: optional(f.securityAccountId),
+    executiveAccountId: optional(f.executiveAccountId),
+    reminderHours: Number(f.reminderHours),
+    matchTolerancePct: Number(f.matchTolerancePct),
+  };
+}
+
+/**
+ * The policy preview needs a real request amount: above zero (a zero total is
+ * blocked by policy anyway, so previewing it says nothing useful).
+ * @returns {string|null} error message or null when valid
+ */
+export function validatePreviewAmount(text) {
+  const amount = parseAmount(text);
+  return amount > 0 ? null : 'Enter an amount above 0.';
+}
+
+/** The people the demo data is built around (seedDemoData accounts keys). */
+export const DEMO_ACCOUNT_ROLES = [
+  { key: 'requester', label: 'Requester' },
+  { key: 'designOwner', label: 'Design cost center owner' },
+  { key: 'engineeringOwner', label: 'Engineering cost center owner' },
+  { key: 'marketingOwner', label: 'Marketing cost center owner' },
+  { key: 'finance', label: 'Finance approver' },
+  { key: 'procurement', label: 'Procurement officer' },
+];
+
+/**
+ * seedDemoData payload. Only chosen people are sent: the server fills every
+ * empty role with the admin who clicked the button.
+ * @param {Object<string,string>} picked role key -> accountId ('' = not chosen)
+ */
+export function buildSeedPayload(picked) {
+  const accounts = {};
+  DEMO_ACCOUNT_ROLES.forEach(({ key }) => {
+    const id = picked && typeof picked[key] === 'string' ? picked[key].trim() : '';
+    if (id) accounts[key] = id;
+  });
+  return { accounts };
 }

@@ -83,3 +83,20 @@ test('setupProgress lists missing steps', () => {
   assert.deepEqual(p.missing, ['Cost centers', 'Policy', 'Roles']);
   assert.equal(setupProgress({ project: true, currency: true, costCenters: true, policy: true, roles: true }).complete, true);
 });
+
+test('admin payloads: cleared optionals are "", budget carries its period, preview needs > 0, seed accounts', async () => {
+  const f = await import('../../src/frontend/shared/adminForm.js');
+  const cc = f.buildCostCentersPayload([{ code: ' design ', name: 'Design ', ownerAccountId: 'o1', financeAccountId: '', groups: 'a, b', budget: '12,000', period: '2027-Q1' }]);
+  assert.deepEqual(cc, { costCenters: [{ code: 'DESIGN', name: 'Design', ownerAccountId: 'o1', financeAccountId: '', groups: ['a', 'b'], budget: { period: '2027-Q1', amount: 12000 } }] });
+  assert.equal(f.buildCostCentersPayload([{ code: 'X', name: 'X', ownerAccountId: 'o', groups: '', budget: '1' }]).costCenters[0].budget.period, '');
+  const roles = f.buildRolesPayload({ procurementGroup: 'proc', financeGroup: '', defaultFinanceAccountId: 'f', securityAccountId: undefined, executiveAccountId: null, reminderHours: '48', matchTolerancePct: '2' });
+  assert.equal(roles.financeGroup, '');
+  assert.equal(roles.securityAccountId, '');
+  assert.equal(roles.executiveAccountId, '');
+  assert.ok(Object.values(roles).every((v) => v !== undefined));
+  assert.equal(f.validatePreviewAmount('0'), 'Enter an amount above 0.');
+  assert.equal(f.validatePreviewAmount('abc'), 'Enter an amount above 0.');
+  assert.equal(f.validatePreviewAmount('1,500'), null);
+  assert.deepEqual(f.buildSeedPayload({ requester: 'r', finance: '', procurement: ' p ' }), { accounts: { requester: 'r', procurement: 'p' } });
+  assert.deepEqual(f.buildSeedPayload({}), { accounts: {} });
+});
