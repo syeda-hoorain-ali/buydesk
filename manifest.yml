@@ -1,0 +1,21 @@
+modules:
+  jira:issuePanel:
+    - key: buydesk-hello-world-issue-panel
+      resource: main
+      resolver:
+        function: resolver
+      render: native
+      title: BuyDesk
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  function:
+    - key: resolver
+      handler: index.handler
+resources:
+  - key: main
+    path: src/frontend/index.jsx
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/302b3ff4-ed28-496d-949f-a8477593d6ea
