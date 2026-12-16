@@ -15,12 +15,15 @@
   },
   "dependencies": {
     "@forge/api": "^8.6.1",
-    "@forge/bridge": "7.5.1-next.6",
+    "@forge/bridge": "^7.5.1",
     "@forge/llm": "^1.1.2",
-    "@forge/react": "12.6.2-next.1",
+    "@forge/react": "^12.6.2",
     "@forge/resolver": "2.0.2",
     "@forge/sql": "^4.0.13",
     "react": "^18.2.0"
   },
-  "type": "module"
+  "type": "module",
+  "overrides": {
+    "prosemirror-view": "^1.42.3"
+  }
 }
