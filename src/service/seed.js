@@ -1,0 +1,228 @@
+/**
+ * Demo seed data (spec section 3) and its removal. Admin only.
+ *
+ * Dates are RELATIVE to the day the seed runs: historical requests get submit
+ * dates between the start of the current period and today, so the figures
+ * below always land in the current period:
+ *
+ *   Design       budget 20,000  spent 11,200  committed 4,300  remaining 4,500
+ *   Engineering  budget 40,000  spent 18,500  committed 6,000
+ *   Marketing    budget 15,000  spent 12,800  committed 1,500
+ *
+ * BD-0001..BD-0008 are the Design rows of the spec table; BD-0007 is the
+ * DRAFT used by the conversation starter "What is the status of BD-0007?".
+ *
+ * Demo people are Jira account ids passed by the admin page:
+ *   seedDemoData(ctx, { accounts: { requester, designOwner, engineeringOwner,
+ *                                   marketingOwner, finance, procurement } })
+ * Any account left out defaults to the calling admin.
+ */
+import { addDays, daysBetween, evaluatePolicy, periodFor, resolveApprovalChain, validateString } from '../domain/index.js';
+import { DEFAULT_ROLES, defaultDecimalPolicy } from './config.js';
+import { fail } from './errors.js';
+import { formatRequestNo } from './draft.js';
+import { syncJira } from './jiraSync.js';
+import { formatPoNo } from './order.js';
+import { approversFor } from './policyEval.js';
+import { requireAdmin } from './setup.js';
+
+/** Demo cost centers; `owner` names a key of the accounts object. */
+export const SEED_COST_CENTERS = [
+  { code: 'DESIGN', name: 'Design', owner: 'designOwner', budget: 20_000, groups: ['design'] },
+  { code: 'ENG', name: 'Engineering', owner: 'engineeringOwner', budget: 40_000, groups: ['engineering'] },
+  { code: 'MKT', name: 'Marketing', owner: 'marketingOwner', budget: 15_000, groups: ['marketing'] },
+];
+
+/** Demo requests in request-number order. Amounts are in major units (USD). */
+export const SEED_REQUESTS = [
+  { cc: 'DESIGN', title: 'Figma licenses, annual', qty: 12, unit: 300, status: 'CLOSED', vendor: 'Figma', category: 'SaaS' },
+  { cc: 'DESIGN', title: '4 monitors', qty: 4, unit: 600, status: 'CLOSED', vendor: 'Dell' },
+  { cc: 'DESIGN', title: '5 drawing tablets', qty: 5, unit: 340, status: 'CLOSED', vendor: 'Wacom' },
+  { cc: 'DESIGN', title: 'Usability study panel', qty: 1, unit: 3500, status: 'CLOSED', vendor: 'UserPanel Co' },
+  { cc: 'DESIGN', title: 'Font license', qty: 1, unit: 1300, status: 'APPROVED', vendor: 'TypeFoundry' },
+  { cc: 'DESIGN', title: 'Studio lights', qty: 4, unit: 750, status: 'ORDERED', vendor: 'LightWorks' },
+  { cc: 'DESIGN', title: 'Stock photo plan', qty: 1, unit: 900, status: 'DRAFT', vendor: 'StockHub', source: 'rovo' },
+  { cc: 'DESIGN', title: 'Conference tickets', qty: 2, unit: 1100, status: 'REJECTED', vendor: 'DesignConf' },
+  { cc: 'ENG', title: 'Build server', qty: 1, unit: 9000, status: 'CLOSED', vendor: 'Supermicro' },
+  { cc: 'ENG', title: 'Developer laptops', qty: 5, unit: 1900, status: 'CLOSED', vendor: 'Lenovo' },
+  { cc: 'ENG', title: 'Load testing service', qty: 1, unit: 4000, status: 'ORDERED', vendor: 'LoadLab' },
+  { cc: 'ENG', title: 'Staging database license', qty: 1, unit: 2000, status: 'PENDING_APPROVAL', vendor: 'DataCo', source: 'mcp', clientLabel: 'Claude Code' },
+  { cc: 'MKT', title: 'Trade show booth', qty: 1, unit: 8000, status: 'CLOSED', vendor: 'ExpoBuild' },
+  { cc: 'MKT', title: 'Product video production', qty: 1, unit: 4800, status: 'CLOSED', vendor: 'FrameHouse' },
+  { cc: 'MKT', title: 'Social media scheduling tool', qty: 1, unit: 1500, status: 'APPROVED', vendor: 'PostPilot' },
+];
+
+const ACCOUNT_KEYS = ['requester', 'designOwner', 'engineeringOwner', 'marketingOwner', 'finance', 'procurement'];
+
+/** Fill missing demo accounts with the caller. */
+function demoAccounts(call, input) {
+  const given = input.accounts ?? {};
+  return Object.fromEntries(ACCOUNT_KEYS.map((k) => [k, validateString(`accounts.${k}`, given[k], { max: 128, required: false }) ?? call.ctx.accountId]));
+}
+
+/** Store demo defaults for every setup step except the Jira project (that needs a real project). */
+async function seedSettings(call, accounts, period) {
+  const raw = call.cfg.raw;
+  if (!raw.currency) await call.repos.settings.set('currency', { code: 'USD', periodType: 'quarter', firstPeriod: period.start }, call.now);
+  if (!raw.policy) await call.repos.settings.set('policy', defaultDecimalPolicy(2), call.now);
+  const roles = { ...DEFAULT_ROLES, ...(raw.roles ?? {}) };
+  roles.defaultFinanceAccountId = roles.defaultFinanceAccountId ?? accounts.finance;
+  roles.securityAccountId = roles.securityAccountId ?? accounts.procurement;
+  roles.executiveAccountId = roles.executiveAccountId ?? accounts.procurement;
+  roles.procurementAccountIds = [...new Set([...(roles.procurementAccountIds ?? []), accounts.procurement])];
+  roles.financeAccountIds = [...new Set([...(roles.financeAccountIds ?? []), accounts.finance])];
+  await call.repos.settings.set('roles', roles, call.now);
+  const setupSteps = { ...call.cfg.setupSteps, currency: true, costCenters: true, policy: true, roles: true };
+  await call.repos.settings.set('setupSteps', setupSteps, call.now);
+  await call.reloadConfig();
+}
+
+/** A timestamp on `date` that is never after "now" and never before the period start. */
+function seedTime(call, date, index, periodStart) {
+  const startMs = Date.parse(`${periodStart}T00:00:00.000Z`) + index * 1000;
+  const wanted = Date.parse(`${date}T08:00:00.000Z`) + index * 60_000;
+  const latest = call.now.getTime() - (SEED_REQUESTS.length - index) * 60_000;
+  return new Date(Math.max(startMs, Math.min(wanted, latest)));
+}
+
+/** Insert one demo request with its line, steps, PO, receipts and audit event. */
+async function seedOne(call, row, index, ctx) {
+  const { centers, accounts, period, span } = ctx;
+  const cc = centers[row.cc];
+  const totalMinor = row.qty * row.unit * 100;
+  const submitted = row.status === 'DRAFT' ? null : seedTime(call, addDays(period.start, Math.floor((index * span) / SEED_REQUESTS.length)), index, period.start);
+  const createdAt = submitted ?? new Date(call.now.getTime() - 3_600_000);
+  const policy = evaluatePolicy({ totalMinor, overBudget: false, categories: row.category ? [row.category] : [], quoteCount: 3, today: call.today }, call.cfg.policy);
+  const { chain } = resolveApprovalChain(policy.steps, approversFor(call, cc), accounts.requester, { allowSamePersonTwice: call.cfg.roles.allowSamePersonTwice === true });
+  const request = {
+    id: call.repos.newId(),
+    requestNo: formatRequestNo(index + 1),
+    title: row.title,
+    description: row.title,
+    justification: 'Demo data',
+    requesterAccountId: accounts.requester,
+    costCenterId: cc.id,
+    needBy: row.status === 'DRAFT' ? addDays(call.today, 14) : addDays(createdAt.toISOString().slice(0, 10), 30),
+    status: row.status,
+    totalMinor,
+    receivedMinor: row.status === 'CLOSED' ? totalMinor : 0,
+    approvedTotalMinor: ['APPROVED', 'ORDERED', 'CLOSED'].includes(row.status) ? totalMinor : null,
+    policySnapshot: { evaluatedAt: createdAt.toISOString(), totalMinor, steps: policy.steps, chain, quotesRequired: policy.quotesRequired, quoteCount: policy.quotesRequired, violations: [], warnings: [], overrideNoteRequired: false, overBudget: false, amountOverMinor: 0, period: period.label },
+    matchResult: row.status === 'CLOSED' ? { passed: true, checks: [], at: createdAt.toISOString() } : null,
+    source: row.source ?? 'panel',
+    clientLabel: row.clientLabel ?? null,
+    submittedAt: submitted,
+    createdAt,
+    isDemo: true,
+  };
+  await call.repos.requests.insert(request);
+  const line = { id: call.repos.newId(), requestId: request.id, lineNo: 1, description: row.title, quantity: row.qty, unitPriceMinor: row.unit * 100, vendor: row.vendor, category: row.category ?? null };
+  await call.repos.lines.insert(line);
+  await seedSteps(call, request, chain, row.status, createdAt);
+  if (['ORDERED', 'CLOSED'].includes(row.status)) {
+    ctx.poCount += 1;
+    const po = { id: call.repos.newId(), requestId: request.id, poNo: formatPoNo(ctx.poCount), vendor: row.vendor, totalMinor, terms: 'Net 30', issuedAt: createdAt, issuedBy: accounts.procurement };
+    await call.repos.purchaseOrders.insert(po);
+    if (row.status === 'CLOSED') {
+      await call.repos.receipts.insert({ id: call.repos.newId(), poId: po.id, lineId: line.id, quantity: row.qty, receivedAt: createdAt, receivedBy: accounts.finance });
+    }
+  }
+  await call.audit({ request, eventType: 'DEMO_SEEDED', payload: { status: row.status, total: row.qty * row.unit, currency: 'USD' } });
+  return request;
+}
+
+/** Steps that match the seeded state. */
+async function seedSteps(call, request, chain, status, at) {
+  if (status === 'DRAFT') return;
+  for (const [i, c] of chain.entries()) {
+    let stepStatus = 'approved';
+    let comment = 'Approved (demo data).';
+    if (status === 'REJECTED') [stepStatus, comment] = i === 0 ? ['rejected', 'Not in this quarter plan (demo data).'] : ['skipped', ''];
+    if (status === 'PENDING_APPROVAL') [stepStatus, comment] = i === 0 ? ['open', ''] : ['waiting', ''];
+    const decided = ['approved', 'rejected'].includes(stepStatus);
+    await call.repos.approvalSteps.insert({
+      id: call.repos.newId(), requestId: request.id, roundNo: 1, stepNo: c.stepNo, role: c.role, approverId: c.approverId, status: stepStatus,
+      openedAt: stepStatus === 'waiting' ? null : at, decidedAt: decided ? at : null, decidedBy: decided ? c.approverId : null, comment, source: decided ? 'panel' : null,
+    });
+  }
+}
+
+/** seedDemoData {accounts?}: loads the demo data into an EMPTY install. */
+export async function seedDemoData(call, input) {
+  await requireAdmin(call, 'load demo data');
+  if ((await call.repos.requests.count()) > 0) {
+    throw fail('CONFLICT', 'Demo data loads only into an empty install, and requests already exist. Remove them (or the old demo data) first.');
+  }
+  for (const c of SEED_COST_CENTERS) {
+    if (await call.repos.costCenters.getByCode(c.code)) throw fail('CONFLICT', `A cost center with code ${c.code} already exists; demo data was not loaded.`);
+  }
+  const accounts = demoAccounts(call, input);
+  const period = periodFor(call.today, call.cfg.raw.currency?.periodType === 'month' ? 'month' : 'quarter');
+  await seedSettings(call, accounts, period);
+
+  const centers = {};
+  for (const c of SEED_COST_CENTERS) {
+    const row = { id: call.repos.newId(), code: c.code, name: c.name, ownerAccountId: accounts[c.owner], financeAccountId: accounts.finance, isDemo: true };
+    await call.repos.costCenters.insert(row);
+    await call.repos.costCenters.setGroups(row.id, c.groups);
+    await call.repos.budgets.upsert({ id: call.repos.newId(), costCenterId: row.id, periodStart: period.start, periodEnd: period.end, amountMinor: c.budget * 100, isDemo: true });
+    centers[c.code] = row;
+  }
+  const ctx = { centers, accounts, period, span: Math.max(0, daysBetween(period.start, call.today)), poCount: 0 };
+  const created = [];
+  for (const [i, row] of SEED_REQUESTS.entries()) created.push(await seedOne(call, row, i, ctx));
+  await call.repos.counters.raiseTo('request', SEED_REQUESTS.length);
+  await call.repos.counters.raiseTo('po', ctx.poCount);
+  await call.audit({ eventType: 'DEMO_DATA_LOADED', writeCall: true, payload: { requests: created.length, costCenters: SEED_COST_CENTERS.length, accounts } });
+
+  // Jira work items: queued for every request; created now when a project is configured.
+  let issuesCreated = 0;
+  for (const r of created) {
+    if (call.cfg.project?.projectKey) {
+      issuesCreated += (await syncJira(call, r.id, [{ kind: 'createIssue' }])).delivered;
+    } else {
+      // No project yet: queue without trying, so no retry attempts are used up.
+      await call.repos.outbox.insert({ id: call.repos.newId(), requestId: r.id, kind: 'createIssue', payload: {}, createdAt: call.now });
+    }
+  }
+  return {
+    requests: created.length,
+    costCenters: SEED_COST_CENTERS.map((c) => c.code),
+    period: period.label,
+    issuesCreated,
+    issuesQueued: created.length - issuesCreated,
+    setupComplete: call.cfg.complete,
+  };
+}
+
+/**
+ * removeDemoData {}: deletes every demo request with its lines, quotes,
+ * steps, PO, receipts and queued Jira writes, then the demo budgets and cost
+ * centers that no real request uses. Audit events stay (append-only), and
+ * Jira work items are not deleted.
+ */
+export async function removeDemoData(call) {
+  await requireAdmin(call, 'remove demo data');
+  const ids = await call.repos.requests.listDemoIds();
+  const poIds = await call.repos.purchaseOrders.listIdsByRequestIds(ids);
+  await call.repos.receipts.deleteByPoIds(poIds);
+  await call.repos.purchaseOrders.deleteByRequestIds(ids);
+  await call.repos.approvalSteps.deleteByRequestIds(ids);
+  await call.repos.quotes.deleteByRequestIds(ids);
+  await call.repos.lines.deleteByRequestIds(ids);
+  await call.repos.outbox.deleteByRequestIds(ids);
+  await call.repos.requests.deleteByIds(ids);
+
+  // Keep a demo cost center when a real request still uses it.
+  const keptCostCenters = [];
+  for (const cc of (await call.repos.costCenters.list()).filter((c) => c.isDemo)) {
+    if ((await call.repos.requests.list({ costCenterId: cc.id, limit: 1 })).length) keptCostCenters.push(cc.code);
+  }
+  let removedCostCenters = 0;
+  if (keptCostCenters.length === 0) {
+    await call.repos.budgets.deleteDemo();
+    removedCostCenters = await call.repos.costCenters.deleteDemo();
+  }
+  await call.audit({ eventType: 'DEMO_DATA_REMOVED', writeCall: true, payload: { requests: ids.length, removedCostCenters, keptCostCenters } });
+  return { requestsRemoved: ids.length, costCentersRemoved: removedCostCenters, keptCostCenters };
+}
