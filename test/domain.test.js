@@ -1,0 +1,180 @@
+// Run with: npm test   (uses Node's built-in test runner, no extra packages)
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as d from '../src/domain/index.js';
+
+const TODAY = '2026-12-16';
+const NEED_BY = d.addDays(TODAY, 14);
+
+// Seed data from spec section 3: Design budget 20,000 (cents below).
+const seed = [
+  { requestNo: 'BD-0001', status: 'CLOSED', totalMinor: 360000 },
+  { requestNo: 'BD-0002', status: 'CLOSED', totalMinor: 240000 },
+  { requestNo: 'BD-0003', status: 'CLOSED', totalMinor: 170000 },
+  { requestNo: 'BD-0004', status: 'CLOSED', totalMinor: 350000 },
+  { requestNo: 'BD-0005', status: 'APPROVED', totalMinor: 130000 },
+  { requestNo: 'BD-0006', status: 'ORDERED', totalMinor: 300000 },
+  { requestNo: 'BD-0007', status: 'DRAFT', totalMinor: 90000 },
+  { requestNo: 'BD-0008', status: 'REJECTED', totalMinor: 220000 },
+];
+
+test('money converts without float drift', () => {
+  assert.equal(d.toMinor(1250.5), 125050);
+  assert.equal(d.toMinor('19.99'), 1999);
+  assert.equal(d.fromMinor(125050), 1250.5);
+  assert.equal(d.formatMoney(625000), '$6,250.00');
+  assert.throws(() => d.toMinor(NaN));
+});
+
+test('periodFor finds the quarter and month', () => {
+  assert.deepEqual(d.periodFor('2026-12-16'), { start: '2026-10-01', end: '2026-12-31', label: '2026-Q4' });
+  assert.equal(d.periodFor('2027-02-10', 'month').end, '2027-02-28');
+});
+
+test('AC-01 budget: Design 20,000 budget, 11,200 spent, 4,300 committed, 4,500 remaining', () => {
+  const s = d.budgetStatus(2_000_000, seed);
+  assert.equal(s.spentMinor, 1_120_000);
+  assert.equal(s.committedMinor, 430_000);
+  assert.equal(s.remainingMinor, 450_000);
+  const impact = d.requestImpact(s, 625_000);
+  assert.equal(impact.overBudget, true);
+  assert.equal(impact.amountOverMinor, 175_000);
+});
+
+test('FR-08 committed excludes the request being evaluated', () => {
+  const s = d.budgetStatus(2_000_000, seed, { excludeRequestNo: 'BD-0006' });
+  assert.equal(s.committedMinor, 130000);
+});
+
+test('partial receipt moves received value to spent, rest stays committed', () => {
+  const s = d.sumRequests([{ requestNo: 'X', status: 'PARTIALLY_RECEIVED', totalMinor: 1000, receivedMinor: 600 }]);
+  assert.deepEqual(s, { spentMinor: 600, committedMinor: 400 });
+});
+
+test('AC-01 policy: 6,250 over budget needs owner + finance and two quotes', () => {
+  const p = d.evaluatePolicy({ totalMinor: 625_000, overBudget: true, quoteCount: 0, needBy: NEED_BY, today: TODAY });
+  assert.deepEqual(p.steps, ['owner', 'finance']);
+  assert.equal(p.quotesRequired, 2);
+  assert.equal(p.overrideNoteRequired, true);
+  assert.equal(p.violations[0].rule, 'R5'); // AC-03: submit blocked, fewer than two quotes
+});
+
+test('policy tiers: 3 quotes above 10,000, executive above 25,000, security for SaaS', () => {
+  const p = d.evaluatePolicy({ totalMinor: 3_000_000, overBudget: false, category: 'SaaS', quoteCount: 3, needBy: NEED_BY, today: TODAY });
+  assert.deepEqual(p.steps, ['owner', 'security', 'finance', 'executive']);
+  assert.equal(p.quotesRequired, 3);
+  assert.equal(p.violations.length, 0);
+});
+
+test('R6 need-by: past blocks, under 7 days warns; R7 duplicate warns', () => {
+  const past = d.evaluatePolicy({ totalMinor: 100, overBudget: false, needBy: '2026-12-01', today: TODAY });
+  assert.equal(past.violations[0].rule, 'R6');
+  const soon = d.evaluatePolicy({ totalMinor: 100, overBudget: false, needBy: d.addDays(TODAY, 3), today: TODAY, duplicateOf: { requestNo: 'BD-0002' } });
+  assert.equal(soon.violations.length, 0);
+  assert.deepEqual(soon.warnings.map((w) => w.rule), ['R6', 'R7']);
+});
+
+test('approval chain escalates when the approver is the requester', () => {
+  const approvers = { owner: 'omar', finance: 'sana' };
+  const ok = d.resolveApprovalChain(['owner', 'finance'], approvers, 'maya');
+  assert.deepEqual(ok.chain.map((c) => c.approverId), ['omar', 'sana']);
+  const esc = d.resolveApprovalChain(['owner', 'finance'], approvers, 'omar');
+  assert.deepEqual(esc.chain.map((c) => c.approverId), ['sana']);
+  const stuck = d.resolveApprovalChain(['owner', 'finance'], approvers, 'sana');
+  assert.deepEqual(stuck.chain.map((c) => c.approverId), ['omar']); // finance step escalates: nobody higher
+  assert.equal(stuck.violations.length, 1);
+});
+
+test('state machine: legal and illegal moves, terminal states', () => {
+  assert.equal(d.transition('DRAFT', 'SUBMIT'), 'PENDING_APPROVAL');
+  assert.equal(d.transition('APPROVED', 'CREATE_PO'), 'ORDERED');
+  assert.throws(() => d.transition('DRAFT', 'APPROVE_LAST'), { code: 'INVALID_TRANSITION' });
+  for (const t of d.TERMINAL) assert.deepEqual(d.allowedEvents(t), []);
+});
+
+test('AC-05/06/07 decisions: self-approval refused, order enforced, override note needed', () => {
+  let steps = [
+    { stepNo: 1, role: 'owner', approverId: 'omar', status: 'open' },
+    { stepNo: 2, role: 'finance', approverId: 'sana', status: 'waiting' },
+  ];
+  assert.equal(d.canDecide({ steps, actorId: 'maya', requesterId: 'maya' }).ok, false);
+  assert.equal(d.canDecide({ steps, actorId: 'sana', requesterId: 'maya' }).ok, false); // not her step yet
+  assert.equal(d.canDecide({ steps, actorId: 'omar', requesterId: 'maya' }).ok, true);
+  assert.throws(() => d.applyDecision(steps, 'approve', { comment: '', overBudget: true }), { code: 'VALIDATION' });
+  const r1 = d.applyDecision(steps, 'approve', { comment: 'ok', overBudget: true });
+  assert.equal(r1.event, 'APPROVE_STEP');
+  assert.equal(r1.steps[1].status, 'open');
+  const r2 = d.applyDecision(r1.steps, 'approve', { comment: 'Q1 equipment reserve', overBudget: true });
+  assert.equal(r2.event, 'APPROVE_LAST');
+  assert.throws(() => d.applyDecision(steps, 'reject', { comment: '  ' }), { code: 'VALIDATION' });
+});
+
+test('one person cannot approve two steps unless the admin allows it (FR-14)', () => {
+  const steps = [
+    { stepNo: 1, role: 'owner', approverId: 'omar', status: 'approved' },
+    { stepNo: 2, role: 'finance', approverId: 'omar', status: 'open' },
+  ];
+  assert.equal(d.canDecide({ steps, actorId: 'omar', requesterId: 'maya' }).ok, false);
+  assert.equal(d.canDecide({ steps, actorId: 'omar', requesterId: 'maya', allowSamePersonTwice: true }).ok, true);
+});
+
+test('AC-08 material edit resets steps and supersedes old decisions', () => {
+  assert.equal(d.isMaterialEdit({ quantity: 5 }, { quantity: 6 }), true);
+  assert.equal(d.isMaterialEdit({ quantity: 5, title: 'a' }, { quantity: 5, title: 'b' }), false);
+  const steps = [
+    { stepNo: 1, role: 'owner', approverId: 'omar', status: 'approved' },
+    { stepNo: 2, role: 'finance', approverId: 'sana', status: 'open' },
+  ];
+  const fresh = d.resetSteps(steps, [{ stepNo: 1, role: 'owner', approverId: 'omar' }, { stepNo: 2, role: 'finance', approverId: 'sana' }]);
+  assert.equal(fresh.superseded[0].status, 'superseded');
+  assert.deepEqual(fresh.steps.map((s) => s.status), ['open', 'waiting']);
+});
+
+test('AC-02 quote comparison: B cheapest but late, recommend A, premium 5.9 percent', () => {
+  const quotes = [
+    { id: 1, vendor: 'Vendor A', totalMinor: 625_000, deliveryDays: 14, terms: 'Net 30', validUntil: d.addDays(TODAY, 30) },
+    { id: 2, vendor: 'Vendor B', totalMinor: 590_000, deliveryDays: 21, terms: 'Net 30', validUntil: d.addDays(TODAY, 30) },
+    { id: 3, vendor: 'Vendor C', totalMinor: 655_000, deliveryDays: 7, terms: 'Net 30', validUntil: d.addDays(TODAY, 30) },
+  ];
+  const r = d.compareQuotes(quotes, { needBy: NEED_BY, today: TODAY });
+  assert.deepEqual(r.rows.map((x) => x.vendor), ['Vendor B', 'Vendor A', 'Vendor C']);
+  assert.equal(r.rows[0].late, true);
+  assert.equal(r.recommended.vendor, 'Vendor A');
+  assert.equal(r.cheaper.vendor, 'Vendor B');
+  assert.equal(r.premiumPct, 5.9);
+  assert.equal(r.premiumWithinLimit, true);
+  const text = d.templateRationale(r, (m) => d.formatMoney(m));
+  assert.match(text, /Vendor B is cheapest at \$5,900\.00/);
+});
+
+test('LLM rationale is rejected when it invents numbers or runs long', () => {
+  const input = { rows: [{ totalMinor: 590000, deliveryDays: 21 }] };
+  assert.equal(d.isRationaleValid('Vendor B costs $5,900.00 and takes 21 days.', input), true);
+  assert.equal(d.isRationaleValid('Vendor B costs $5,000 and takes 21 days.', input), false);
+  assert.equal(d.isRationaleValid('word '.repeat(121), input), false);
+});
+
+test('AC-10 three-way match: passes, then flags variance', () => {
+  const lines = [{ lineId: 1, orderedQty: 5, receivedQty: 5, unitPriceMinor: 125_000 }];
+  const ok = d.threeWayMatch({ approvedTotalMinor: 625_000, poTotalMinor: 625_000, lines });
+  assert.equal(ok.passed, true);
+  assert.equal(ok.receivedValueMinor, 625_000);
+  const bad = d.threeWayMatch({ approvedTotalMinor: 625_000, poTotalMinor: 650_000, lines: [{ ...lines[0], receivedQty: 4 }] });
+  assert.equal(bad.passed, false);
+  assert.equal(bad.variance.matchVariance, true);
+  // 2 percent tolerance on PO vs approved: 625,000 * 2% = 12,500
+  assert.equal(d.threeWayMatch({ approvedTotalMinor: 625_000, poTotalMinor: 637_500, lines }).checks[0].passed, true);
+  assert.equal(d.threeWayMatch({ approvedTotalMinor: 625_000, poTotalMinor: 637_501, lines }).checks[0].passed, false);
+});
+
+test('receipt validation rejects over-receipt', () => {
+  assert.equal(d.validateReceipt({ orderedQty: 5, alreadyReceivedQty: 3, newQty: 2 }).ok, true);
+  assert.equal(d.validateReceipt({ orderedQty: 5, alreadyReceivedQty: 3, newQty: 3 }).code, 'VALIDATION');
+});
+
+test('input validation names the field', () => {
+  assert.throws(() => d.validateQuantity(0), /quantity/);
+  assert.throws(() => d.validateDate('needBy', '12/01/2026'), /needBy/);
+  assert.equal(d.validateUnitPrice(1250), 125000);
+  assert.throws(() => d.validateString('title', 'x'.repeat(121), { max: d.LIMITS.title }), /title/);
+});
