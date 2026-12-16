@@ -43,6 +43,9 @@ export function threeWayMatch({ approvedTotalMinor, poTotalMinor, lines, toleran
  * @returns {{ok:boolean, code?:string, message?:string}}
  */
 export function validateReceipt({ orderedQty, alreadyReceivedQty, newQty }) {
+  if (!Number.isInteger(orderedQty) || orderedQty < 0 || !Number.isInteger(alreadyReceivedQty) || alreadyReceivedQty < 0) {
+    return { ok: false, code: 'VALIDATION', message: 'Ordered and already received quantities must be whole numbers.' };
+  }
   if (!Number.isInteger(newQty) || newQty < 1) return { ok: false, code: 'VALIDATION', message: 'Quantity must be a whole number of at least 1.' };
   if (alreadyReceivedQty + newQty > orderedQty) {
     return { ok: false, code: 'VALIDATION', message: `Cannot receive ${newQty}: only ${orderedQty - alreadyReceivedQty} left on this line.` };

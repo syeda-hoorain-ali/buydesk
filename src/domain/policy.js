@@ -38,11 +38,20 @@ export const STEP_ORDER = ['owner', 'security', 'finance', 'executive'];
  * @returns {{steps:string[], quotesRequired:number, violations:object[], warnings:object[], overrideNoteRequired:boolean}}
  *   `violations` are block rules that are unmet (submit must fail); `warnings` are advisory.
  */
-export function evaluatePolicy(input, policy = DEFAULT_POLICY) {
+export function evaluatePolicy(input, customPolicy = {}) {
+  // Merge with defaults so an admin policy that sets only some thresholds still works.
+  const policy = { ...DEFAULT_POLICY, ...customPolicy };
   const { totalMinor, overBudget, category, quoteCount = 0, needBy, today, duplicateOf = null } = input;
+  // A request can have several lines with different categories (R4 checks all of them).
+  const categories = [...(input.categories ?? []), ...(category ? [category] : [])];
   const steps = new Set();
   const violations = [];
   const warnings = [];
+
+  // A total that is not a whole number above zero can never be approved: block early (FR-04).
+  if (!Number.isInteger(totalMinor) || totalMinor <= 0) {
+    violations.push({ rule: 'R-TOTAL', message: 'The request total must be above zero.' });
+  }
 
   // R1 owner approval: any request above zero needs the cost center owner.
   if (totalMinor > 0) steps.add('owner');
@@ -55,7 +64,8 @@ export function evaluatePolicy(input, policy = DEFAULT_POLICY) {
   if (totalMinor > policy.executiveAboveMinor) steps.add('executive');
 
   // R4 security review for software purchases.
-  if (category && policy.securityCategories.map((c) => c.toLowerCase()).includes(category.toLowerCase())) {
+  const securityList = policy.securityCategories.map((c) => c.toLowerCase());
+  if (categories.some((c) => securityList.includes(String(c).toLowerCase()))) {
     steps.add('security');
   }
 
@@ -94,37 +104,47 @@ export function evaluatePolicy(input, policy = DEFAULT_POLICY) {
 
 /**
  * Turn required step names into people (spec 8.2 steps 3 and 4).
- * If the resolved approver is the requester, the step is covered by the next
- * higher step's approver; if there is none, the request fails with a block message.
+ *
+ * - A step whose approver is the requester escalates to the next HIGHER
+ *   configured approver in STEP_ORDER (owner -> security -> finance -> executive),
+ *   even if that role is not otherwise required. If nobody higher exists the
+ *   request is blocked with a message to ask an admin.
+ * - One person never holds two steps (FR-14): adjacent steps with the same
+ *   approver collapse into the higher step, unless `allowSamePersonTwice`.
  *
  * @param {string[]} steps ordered step names from evaluatePolicy
  * @param {Object<string,string>} approvers step name -> Jira accountId
  * @param {string} requesterId accountId of the requester
+ * @param {{allowSamePersonTwice?:boolean}} [opts]
  * @returns {{chain:{stepNo:number, role:string, approverId:string}[], violations:object[]}}
  */
-export function resolveApprovalChain(steps, approvers, requesterId) {
-  const chain = [];
+export function resolveApprovalChain(steps, approvers, requesterId, opts = {}) {
   const violations = [];
-  steps.forEach((role, i) => {
+  const resolved = [];
+  for (const role of steps) {
     let approverId = approvers[role];
     if (approverId === requesterId) {
-      // Escalate: a later step with a different person covers this one, so
-      // this step is dropped (otherwise one person would hold two steps, which
-      // FR-14 forbids). If nobody higher exists, the request cannot proceed.
-      const covered = steps.slice(i + 1).map((r) => approvers[r]).some((id) => id && id !== requesterId);
-      if (!covered) {
+      // Look upward through every later role in the fixed order, not just required ones.
+      const higher = STEP_ORDER.slice(STEP_ORDER.indexOf(role) + 1)
+        .map((r) => approvers[r])
+        .find((id) => id && id !== requesterId);
+      if (!higher) {
         violations.push({
           rule: 'R-ESCALATE',
           message: `The ${role} approver is the requester and nobody higher can take over; ask an admin.`,
         });
+        continue;
       }
-      return;
+      approverId = higher;
     }
     if (!approverId) {
       violations.push({ rule: 'R-APPROVER', message: `No approver is configured for the ${role} step.` });
-      return;
+      continue;
     }
-    chain.push({ stepNo: chain.length + 1, role, approverId });
-  });
-  return { chain, violations };
+    // Collapse a repeat of the previous person into the later (higher) step.
+    const prev = resolved[resolved.length - 1];
+    if (prev && prev.approverId === approverId && !opts.allowSamePersonTwice) resolved.pop();
+    resolved.push({ role, approverId });
+  }
+  return { chain: resolved.map((r, i) => ({ stepNo: i + 1, ...r })), violations };
 }

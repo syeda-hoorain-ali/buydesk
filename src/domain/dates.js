@@ -11,7 +11,8 @@ export function parseDate(s) {
     throw new Error(`Invalid date (expected YYYY-MM-DD): ${s}`);
   }
   const t = Date.parse(`${s}T00:00:00Z`);
-  if (Number.isNaN(t)) throw new Error(`Invalid date: ${s}`);
+  // Round-trip check: V8 would turn 2026-02-30 into 2 March, so compare back.
+  if (Number.isNaN(t) || new Date(t).toISOString().slice(0, 10) !== s) throw new Error(`Invalid date: ${s}`);
   return t;
 }
 
@@ -37,6 +38,7 @@ export function todayUtc(now = new Date()) {
  * @returns {{start:string, end:string, label:string}} end is inclusive
  */
 export function periodFor(date, type = 'quarter') {
+  parseDate(date); // throws on garbage instead of returning NaN periods
   const y = Number(date.slice(0, 4));
   const m = Number(date.slice(5, 7)); // 1-12
   const pad = (n) => String(n).padStart(2, '0');

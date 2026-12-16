@@ -27,6 +27,10 @@ const TRANSITIONS = {
   RECEIVE_ALL: { from: ['ORDERED', 'PARTIALLY_RECEIVED'], to: 'RECEIVED' },
   CLOSE: { from: ['RECEIVED'], to: 'CLOSED' },
   CANCEL_AFTER_APPROVAL: { from: ['APPROVED', 'ORDERED'], to: 'CANCELLED' },
+  // Requester withdraws a request that is waiting or was sent back.
+  WITHDRAW: { from: ['PENDING_APPROVAL', 'CHANGES_REQUESTED'], to: 'CANCELLED' },
+  // System event when the Jira work item is deleted: releases the commitment.
+  WORK_ITEM_REMOVED: { from: ['DRAFT', 'PENDING_APPROVAL', 'CHANGES_REQUESTED', 'APPROVED', 'ORDERED', 'PARTIALLY_RECEIVED', 'RECEIVED'], to: 'CANCELLED' },
 };
 
 export const EVENTS = Object.keys(TRANSITIONS);
@@ -37,7 +41,8 @@ export const EVENTS = Object.keys(TRANSITIONS);
  * @returns {boolean}
  */
 export function canTransition(from, event) {
-  const t = TRANSITIONS[event];
+  // hasOwn stops inputs like 'constructor' from matching Object.prototype.
+  const t = Object.hasOwn(TRANSITIONS, event) ? TRANSITIONS[event] : undefined;
   return Boolean(t) && t.from.includes(from);
 }
 

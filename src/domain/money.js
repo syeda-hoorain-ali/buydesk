@@ -18,12 +18,21 @@ export const MAX_UNIT_PRICE_MINOR = 1_000_000_000;
  * @returns {number} integer minor units
  */
 export function toMinor(amount, decimals = 2) {
-  const n = typeof amount === 'string' ? Number(amount) : amount;
-  if (typeof n !== 'number' || !Number.isFinite(n)) {
+  // Work on the decimal TEXT, not on floating point, so 10.075 -> 1008 reliably.
+  // String(number) gives the shortest text that round-trips (e.g. "10.075").
+  const text = typeof amount === 'number' && Number.isFinite(amount) ? String(amount) : typeof amount === 'string' ? amount.trim() : '';
+  const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(text);
+  if (!m) {
+    // Exponent notation (1e21) or junk such as '', '0x10', 'NaN'.
+    if (typeof amount === 'number' && Number.isFinite(amount)) return Math.round(amount * 10 ** decimals);
     throw new Error(`Invalid amount: ${amount}`);
   }
-  // Number.EPSILON nudges values such as 1.005 so they round the way humans expect.
-  return Math.round((n + Math.sign(n) * Number.EPSILON) * 10 ** decimals);
+  const [, sign, whole, frac = ''] = m;
+  const padded = (frac + '0'.repeat(decimals)).slice(0, decimals);
+  let minor = Number(whole + padded);
+  // Round half away from zero using the first dropped digit.
+  if (frac.length > decimals && Number(frac[decimals]) >= 5) minor += 1;
+  return sign ? -minor : minor;
 }
 
 /**

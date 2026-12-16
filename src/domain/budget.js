@@ -30,7 +30,7 @@ export function sumRequests(requests, opts = {}) {
     if (opts.excludeRequestNo && r.requestNo === opts.excludeRequestNo) continue;
     // CLOSED requests were fully received: their whole total is spent unless a
     // received value was recorded (a variance may make it differ).
-    const received = r.receivedMinor ?? (r.status === 'CLOSED' ? r.totalMinor : 0);
+    const received = r.receivedMinor ?? (['CLOSED', 'RECEIVED'].includes(r.status) ? r.totalMinor : 0);
     if (SPENT_STATUSES.includes(r.status)) spentMinor += received;
     if (COMMITTED_STATUSES.includes(r.status)) {
       // Unreceived value of a partial delivery stays committed.

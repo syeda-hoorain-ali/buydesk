@@ -178,3 +178,108 @@ test('input validation names the field', () => {
   assert.equal(d.validateUnitPrice(1250), 125000);
   assert.throws(() => d.validateString('title', 'x'.repeat(121), { max: d.LIMITS.title }), /title/);
 });
+
+// ---- Regression tests from the Opus review of the domain layer ----
+test('review: unknown decision strings are rejected, not treated as approval', () => {
+  const steps = [{ stepNo: 1, role: 'owner', approverId: 'omar', status: 'open' }];
+  assert.throws(() => d.applyDecision(steps, 'Reject', { comment: 'no' }), { code: 'VALIDATION' });
+  assert.throws(() => d.applyDecision(steps, 'approve', { comment: null, overBudget: true }), { code: 'VALIDATION' });
+  assert.throws(() => d.applyDecision([], 'approve', {}), { code: 'FORBIDDEN' });
+  assert.throws(() => d.applyDecision(steps, 'reject', { comment: 'x'.repeat(1001) }), { code: 'VALIDATION' });
+  // 'changes' sends the request back; RESUBMIT starts it again.
+  const r = d.applyDecision(steps, 'changes', { comment: 'fix the price' });
+  assert.equal(d.transition('PENDING_APPROVAL', r.event), 'CHANGES_REQUESTED');
+  assert.equal(d.transition('CHANGES_REQUESTED', 'RESUBMIT'), 'PENDING_APPROVAL');
+});
+
+test('review: RECEIVED requests still count as spent', () => {
+  assert.deepEqual(d.sumRequests([{ requestNo: 'X', status: 'RECEIVED', totalMinor: 1000 }]), { spentMinor: 1000, committedMinor: 0 });
+});
+
+test('review: requester-owner escalates upward, one person never holds two steps', () => {
+  const approvers = { owner: 'omar', finance: 'sana' };
+  assert.deepEqual(d.resolveApprovalChain(['owner'], approvers, 'omar').chain.map((c) => c.approverId), ['sana']);
+  const same = d.resolveApprovalChain(['owner', 'finance'], { owner: 'omar', finance: 'omar' }, 'maya');
+  assert.deepEqual(same.chain.map((c) => [c.role, c.approverId]), [['finance', 'omar']]);
+  const kept = d.resolveApprovalChain(['owner', 'finance'], { owner: 'omar', finance: 'omar' }, 'maya', { allowSamePersonTwice: true });
+  assert.equal(kept.chain.length, 2);
+});
+
+test('review: bad totals and mixed categories', () => {
+  assert.equal(d.evaluatePolicy({ totalMinor: 0, overBudget: false, today: TODAY }).violations[0].rule, 'R-TOTAL');
+  assert.equal(d.evaluatePolicy({ totalMinor: NaN, overBudget: false, today: TODAY }).violations[0].rule, 'R-TOTAL');
+  const p = d.evaluatePolicy({ totalMinor: 1000, overBudget: false, categories: ['Hardware', 'saas'], today: TODAY });
+  assert.deepEqual(p.steps, ['owner', 'security']);
+  // A partial admin policy is merged with the defaults instead of crashing.
+  assert.deepEqual(d.evaluatePolicy({ totalMinor: 100, overBudget: false, today: TODAY }, { financeAboveMinor: 50 }).steps, ['owner', 'finance']);
+});
+
+test('review: policy boundaries (> not >=) and need-by edges', () => {
+  const at = (totalMinor) => d.evaluatePolicy({ totalMinor, overBudget: false, quoteCount: 0, today: TODAY });
+  assert.equal(at(200_000).quotesRequired, 0);
+  assert.equal(at(200_001).quotesRequired, 2);
+  assert.equal(at(1_000_001).quotesRequired, 3);
+  assert.deepEqual(at(500_000).steps, ['owner']);
+  assert.deepEqual(at(500_001).steps, ['owner', 'finance']);
+  const nb = (days) => d.evaluatePolicy({ totalMinor: 100, overBudget: false, needBy: d.addDays(TODAY, days), today: TODAY });
+  assert.equal(nb(0).warnings.length, 1);
+  assert.equal(nb(6).warnings.length, 1);
+  assert.equal(nb(7).warnings.length, 0);
+  assert.equal(nb(-1).violations.length, 1);
+});
+
+test('review: money text parsing and half-cent rounding', () => {
+  assert.equal(d.toMinor(10.075), 1008);
+  assert.equal(d.toMinor(8.575), 858);
+  assert.equal(d.toMinor(1.005), 101);
+  assert.equal(d.toMinor('12'), 1200);
+  assert.throws(() => d.toMinor(''));
+  assert.throws(() => d.toMinor('0x10'));
+});
+
+test('review: impossible calendar dates are rejected', () => {
+  assert.throws(() => d.validateDate('needBy', '2026-02-30'));
+  assert.throws(() => d.periodFor('garbage'));
+  assert.equal(d.validateDate('needBy', '2028-02-29'), '2028-02-29'); // leap day is real
+});
+
+test('review: extra state-machine paths and prototype keys', () => {
+  assert.equal(d.transition('CHANGES_REQUESTED', 'WITHDRAW'), 'CANCELLED');
+  assert.equal(d.transition('PARTIALLY_RECEIVED', 'WORK_ITEM_REMOVED'), 'CANCELLED');
+  assert.throws(() => d.transition('DRAFT', 'constructor'), { code: 'INVALID_TRANSITION' });
+  assert.equal(d.canTransition('RECEIVED', 'CLOSE'), true);
+  assert.equal(d.canTransition('APPROVED', 'CANCEL_AFTER_APPROVAL'), true);
+});
+
+test('review: material edits see line changes', () => {
+  const a = { costCenterId: 1, lines: [{ id: 1, quantity: 5, unitPriceMinor: 100, vendor: 'x' }] };
+  assert.equal(d.isMaterialEdit(a, { ...a, lines: [...a.lines, { id: 2, quantity: 1, unitPriceMinor: 1, vendor: 'x' }] }), true);
+  assert.equal(d.isMaterialEdit(a, { ...a, lines: [{ ...a.lines[0], unitPriceMinor: 101 }] }), true);
+  assert.equal(d.isMaterialEdit(a, { ...a }), false);
+});
+
+test('review: receipt validation needs real integers', () => {
+  assert.equal(d.validateReceipt({ orderedQty: 5, newQty: 10 }).ok, false);
+});
+
+test('review: premium limit is exact and premium amount is exposed', () => {
+  const mk = (b) => d.compareQuotes([
+    { id: 1, vendor: 'Late', totalMinor: 100000, deliveryDays: 30, terms: 't' },
+    { id: 2, vendor: 'OnTime', totalMinor: b, deliveryDays: 5, terms: 't' },
+  ], { needBy: NEED_BY, today: TODAY });
+  assert.equal(mk(110000).premiumWithinLimit, true);
+  assert.equal(mk(110040).premiumWithinLimit, false);
+  assert.equal(mk(110040).premiumMinor, 10040);
+  assert.match(d.templateRationale(mk(150000), (m) => String(m)), /above the 10 percent guide/);
+  const allLate = d.compareQuotes([{ id: 1, vendor: 'A', totalMinor: 1, deliveryDays: 99, terms: 't' }], { needBy: NEED_BY, today: TODAY });
+  assert.match(d.templateRationale(allLate, String), /misses the need-by/);
+  assert.throws(() => d.compareQuotes([], { needBy: '', today: TODAY }), { code: 'VALIDATION' });
+});
+
+test('review: string validation trims first and has a default limit', () => {
+  assert.throws(() => d.validateString('title', '   ', { max: 120 }), /required/);
+  assert.throws(() => d.validateString('t', 'x'.repeat(5000)));
+  assert.throws(() => d.validateLineCount(51));
+  assert.equal(d.validateLineCount(50), 50);
+  assert.throws(() => d.validateRawText('x'.repeat(20001)));
+});

@@ -12,6 +12,11 @@ import { daysBetween } from './dates.js';
  * @returns {{rows:object[], recommended:object|null, cheaper:object|null, premiumPct:number|null, premiumWithinLimit:boolean}}
  */
 export function compareQuotes(quotes, { needBy, today }) {
+  if (!needBy) {
+    const err = new Error('needBy: is required to compare quotes.');
+    err.code = 'VALIDATION';
+    throw err;
+  }
   const daysLeft = daysBetween(today, needBy);
   const rows = quotes
     .map((q) => {
@@ -31,7 +36,7 @@ export function compareQuotes(quotes, { needBy, today }) {
     .sort((a, b) => a.totalMinor - b.totalMinor || a.deliveryDays - b.deliveryDays || a.vendor.localeCompare(b.vendor))
     .map((q, i) => ({ ...q, rank: i + 1 }));
 
-  if (rows.length === 0) return { rows, recommended: null, cheaper: null, premiumPct: null, premiumWithinLimit: false };
+  if (rows.length === 0) return { rows, recommended: null, cheaper: null, premiumMinor: null, premiumPct: null, premiumWithinLimit: false, allLate: false };
 
   const cheapest = rows[0];
   // Recommendation: lowest total with no delivery warning.
@@ -40,8 +45,12 @@ export function compareQuotes(quotes, { needBy, today }) {
   // If the cheapest is late and another quote avoids that, name both.
   const cheaper = recommended !== cheapest ? cheapest : null;
   // Premium as a percentage, to one decimal place, integer maths to avoid float noise.
-  const premiumPct = cheaper ? Math.round(((recommended.totalMinor - cheaper.totalMinor) * 1000) / cheaper.totalMinor) / 10 : null;
-  return { rows, recommended, cheaper, premiumPct, premiumWithinLimit: premiumPct !== null && premiumPct <= 10 };
+  const premiumMinor = cheaper ? recommended.totalMinor - cheaper.totalMinor : null;
+  const premiumPct = cheaper ? Math.round((premiumMinor * 1000) / cheaper.totalMinor) / 10 : null;
+  // Compare the 10 percent limit in integers: premium * 10 <= cheaper total.
+  const premiumWithinLimit = cheaper ? premiumMinor * 10 <= cheaper.totalMinor : false;
+  const allLate = rows.every((r) => r.late);
+  return { rows, recommended, cheaper, premiumMinor, premiumPct, premiumWithinLimit, allLate };
 }
 
 /**
@@ -79,9 +88,13 @@ export function isRationaleValid(text, inputData) {
  * @param {(minor:number)=>string} fmt money formatter
  */
 export function templateRationale(result, fmt) {
-  const { recommended, cheaper, premiumPct } = result;
+  const { recommended, cheaper, premiumPct, premiumMinor, premiumWithinLimit, allLate } = result;
   if (!recommended) return 'No quotes to compare.';
+  if (allLate) return `Every quote misses the need-by date. ${recommended.vendor} is the lowest at ${fmt(recommended.totalMinor)} with ${recommended.deliveryDays}-day delivery.`;
+  if (cheaper && !premiumWithinLimit) {
+    return `${cheaper.vendor} is cheapest at ${fmt(cheaper.totalMinor)} but delivers late. ${recommended.vendor} arrives in time but costs ${fmt(premiumMinor)} (${premiumPct} percent) more, above the 10 percent guide, so the requester should decide.`;
+  }
   if (!cheaper) return `${recommended.vendor} is the lowest total at ${fmt(recommended.totalMinor)} with ${recommended.deliveryDays}-day delivery.`;
   return `${cheaper.vendor} is cheapest at ${fmt(cheaper.totalMinor)} but delivers in ${cheaper.deliveryDays} days, after the need-by date. ` +
-    `${recommended.vendor} arrives in time at ${fmt(recommended.totalMinor)} (${premiumPct} percent more).`;
+    `${recommended.vendor} arrives in time at ${fmt(recommended.totalMinor)} (${fmt(premiumMinor)} or ${premiumPct} percent more).`;
 }

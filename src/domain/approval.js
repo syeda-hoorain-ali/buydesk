@@ -9,6 +9,19 @@ export const MATERIAL_FIELDS = ['quantity', 'unitPriceMinor', 'vendor', 'costCen
 
 /** True if any material field differs between two snapshots. */
 export function isMaterialEdit(before, after) {
+  if (before.costCenterId !== after.costCenterId) return true;
+  // Per-line comparison when snapshots carry lines: added/removed lines or any
+  // changed quantity, price or vendor on a line is material.
+  if (before.lines || after.lines) {
+    const a = before.lines ?? [];
+    const b = after.lines ?? [];
+    if (a.length !== b.length) return true;
+    const byId = new Map(a.map((l) => [l.id, l]));
+    return b.some((l) => {
+      const old = byId.get(l.id);
+      return !old || ['quantity', 'unitPriceMinor', 'vendor'].some((f) => old[f] !== l[f]);
+    });
+  }
   return MATERIAL_FIELDS.some((f) => before[f] !== after[f]);
 }
 
@@ -53,13 +66,15 @@ export function canDecide({ steps, actorId, requesterId, allowSamePersonTwice = 
  * @returns {{steps:object[], event:string}}
  */
 export function applyDecision(steps, decision, { comment = '', overBudget = false } = {}) {
+  const fail = (code, message) => Object.assign(new Error(message), { code });
+  if (!['approve', 'reject', 'changes'].includes(decision)) throw fail('VALIDATION', 'decision: must be approve, reject or changes.');
+  if (comment !== null && comment !== undefined && typeof comment !== 'string') throw fail('VALIDATION', 'comment: must be text.');
+  comment = (comment ?? '').trim();
+  if (comment.length > 1000) throw fail('VALIDATION', 'comment: must be at most 1,000 characters.');
   const needsComment = decision !== 'approve' || overBudget;
-  if (needsComment && !comment.trim()) {
-    const err = new Error('A comment is required for this decision.');
-    err.code = 'VALIDATION';
-    throw err;
-  }
+  if (needsComment && !comment) throw fail('VALIDATION', 'A comment is required for this decision.');
   const current = openStep(steps);
+  if (!current) throw fail('FORBIDDEN', 'No approval step is open.');
   const next = steps.map((s) => ({ ...s }));
   const cur = next.find((s) => s.stepNo === current.stepNo);
   if (decision === 'reject') {

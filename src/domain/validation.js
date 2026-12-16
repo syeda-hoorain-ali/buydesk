@@ -12,14 +12,15 @@ function fail(field, why) {
   throw err;
 }
 
-export function validateString(field, v, { max, required = true } = {}) {
-  if (v === undefined || v === null || v === '') {
+export function validateString(field, v, { max = 2000, required = true } = {}) {
+  if (v !== undefined && v !== null && typeof v !== 'string') fail(field, 'must be text.');
+  const trimmed = typeof v === 'string' ? v.trim() : '';
+  if (trimmed === '') {
     if (required) fail(field, 'is required.');
     return undefined;
   }
-  if (typeof v !== 'string') fail(field, 'must be text.');
-  if (v.length > max) fail(field, `must be at most ${max} characters.`);
-  return v.trim();
+  if (trimmed.length > max) fail(field, `must be at most ${max} characters.`);
+  return trimmed;
 }
 
 export function validateQuantity(v) {
@@ -47,4 +48,15 @@ export function validateDeliveryDays(v) {
 
 /** Limits from spec 11.3 */
 export const LIMITS = { title: 120, description: 2000, comment: 1000, rawText: 20000, maxLines: 50 };
+
+/** 1 to LIMITS.maxLines lines (FR-04). */
+export function validateLineCount(count) {
+  if (!Number.isInteger(count) || count < 1 || count > LIMITS.maxLines) fail('lines', `a request needs 1 to ${LIMITS.maxLines} lines.`);
+  return count;
+}
+
+/** Pasted quote text cap (spec 11.6). */
+export function validateRawText(v) {
+  return validateString('rawText', v, { max: LIMITS.rawText, required: false });
+}
 export { daysBetween };
