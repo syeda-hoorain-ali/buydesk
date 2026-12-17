@@ -41,6 +41,7 @@ modules:
   rovo:agent:
     - key: buydesk-agent
       name: BuyDesk
+      icon: resource:app-icons;icons/buydesk.svg
       description: Raises purchase requests, checks budget and policy, and tracks approvals.
       prompt: resource:agent-resource;prompts/buydesk.txt
       conversationStarters:
@@ -85,7 +86,7 @@ ${actionYaml}
   jira:issuePanel:
     - key: buydesk-panel
       title: BuyDesk
-      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+      icon: resource:app-icons;icons/buydesk.svg
       resource: panel-ui
       resolver:
         function: resolver
@@ -93,6 +94,7 @@ ${actionYaml}
   jira:globalPage:
     - key: buydesk-page
       title: BuyDesk
+      icon: resource:app-icons;icons/buydesk.svg
       resource: page-ui
       resolver:
         function: resolver
@@ -100,6 +102,7 @@ ${actionYaml}
   jira:adminPage:
     - key: buydesk-admin
       title: BuyDesk settings
+      icon: resource:app-icons;icons/buydesk.svg
       resource: admin-ui
       resolver:
         function: resolver
@@ -132,6 +135,10 @@ resources:
     path: src/frontend/admin/index.jsx
   - key: agent-resource
     path: resource/agent
+  # Static files: the app icon (static/icons/buydesk.svg) used by the panel,
+  # global page, admin page and Rovo agent as resource:app-icons;icons/buydesk.svg.
+  - key: app-icons
+    path: static
 app:
   runtime:
     name: nodejs24.x

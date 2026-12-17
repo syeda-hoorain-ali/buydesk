@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="BuyDesk">
+  <title>BuyDesk</title>
+  <!-- Blue rounded square background -->
+  <rect x="0" y="0" width="64" height="64" rx="14" ry="14" fill="#0C66E4"/>
+  <!-- White price tag, tilted, with a punched hole -->
+  <path d="M33 13 H49 a2 2 0 0 1 2 2 V31 a2 2 0 0 1 -0.6 1.4 L31.4 51.4 a2 2 0 0 1 -2.8 0 L12.6 35.4 a2 2 0 0 1 0 -2.8 L31.6 13.6 A2 2 0 0 1 33 13 Z" fill="#FFFFFF"/>
+  <circle cx="43" cy="21" r="3.2" fill="#0C66E4"/>
+  <!-- Green check mark on the tag -->
+  <path d="M22.5 33.5 L28.5 39.5 L39.5 28.5" fill="none" stroke="#1F845A" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
