@@ -47,8 +47,14 @@ const makeRow = (key, cells) => ({ key, cells: cells.map((content, i) => ({ key:
 /* ---------------------------------------------------------------------------
  * Overview tab
  * ------------------------------------------------------------------------- */
-const OverviewTab = () => {
-  const { status, data, error, reload } = useService('getDashboard', {});
+/*
+ * Every tab receives `version`, a number the page shell bumps after ANY
+ * successful write (decision, submit, cancel, PO, receipt). Each tab passes
+ * it to useService as the reload key, so all tabs refetch together and the
+ * Requests tab never shows a stale state after an approval elsewhere.
+ */
+const OverviewTab = ({ version }) => {
+  const { status, data, error, reload } = useService('getDashboard', {}, `dash-${version}`);
   if (status === 'loading') return <Loading label="Loading dashboard" />;
   if (status === 'error') return <ErrorBanner error={error} onRetry={reload} />;
 
@@ -130,12 +136,12 @@ const OverviewTab = () => {
  * ------------------------------------------------------------------------- */
 const EMPTY_FILTERS = { state: '', costCenter: '', requester: '', source: '', from: '', to: '' };
 
-const RequestsTab = () => {
+const RequestsTab = ({ version }) => {
   const [form, setForm] = useState(EMPTY_FILTERS); // what the inputs show
   const [applied, setApplied] = useState({}); // what was last sent to the server
   const [resetCount, setResetCount] = useState(0); // bumps on Clear to reset the UserPicker
-  const { status, data, error, reload } = useService('listRequests', { filters: applied });
-  const dash = useService('getDashboard', {}); // only for cost center options + currency
+  const { status, data, error, reload } = useService('listRequests', { filters: applied }, `req-${version}`);
+  const dash = useService('getDashboard', {}, `dash-${version}`); // only for cost center options + currency
 
   const centers = ((dash.data && dash.data.costCenters) || []).map((c) => ({ label: c.name || c.code, value: c.code }));
   const currency = (dash.data && dash.data.currency) || (data && data.currency) || 'USD';
@@ -245,9 +251,8 @@ const RequestsTab = () => {
 /* ---------------------------------------------------------------------------
  * Approvals tab
  * ------------------------------------------------------------------------- */
-const ApprovalsTab = () => {
-  const [reloadKey, setReloadKey] = useState(0);
-  const { status, data, error, reload } = useService('listMyApprovals', {}, String(reloadKey));
+const ApprovalsTab = ({ version, onChanged }) => {
+  const { status, data, error, reload } = useService('listMyApprovals', {}, `appr-${version}`);
   const [pending, setPending] = useState(null); // {item, action}
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState(null);
@@ -271,7 +276,8 @@ const ApprovalsTab = () => {
     setBusy(false);
     if (res.ok) {
       close();
-      setReloadKey((k) => k + 1);
+      // Tell the page shell: it bumps `version`, which refetches EVERY tab.
+      onChanged();
     } else {
       setActionError(res.error);
     }
@@ -334,11 +340,18 @@ const ApprovalsTab = () => {
 /* ---------------------------------------------------------------------------
  * Page shell
  * ------------------------------------------------------------------------- */
-const App = () => (
+const App = () => {
+  // Shared data version: bumped after any successful write on this page.
+  const [version, setVersion] = useState(0);
+  const changed = () => setVersion((v) => v + 1);
+  // No inner "BuyDesk" heading: Jira already shows the page title above the app.
+  return (
   <Stack space="space.200">
-    <Heading size="large" as="h1">
-      BuyDesk
-    </Heading>
+    <Inline alignInline="end">
+      <Button spacing="compact" onClick={changed}>
+        Refresh
+      </Button>
+    </Inline>
     <Tabs id="buydesk-tabs">
       <TabList>
         <Tab>Overview</Tab>
@@ -346,17 +359,18 @@ const App = () => (
         <Tab>Approvals</Tab>
       </TabList>
       <TabPanel>
-        <OverviewTab />
+        <OverviewTab version={version} />
       </TabPanel>
       <TabPanel>
-        <RequestsTab />
+        <RequestsTab version={version} />
       </TabPanel>
       <TabPanel>
-        <ApprovalsTab />
+        <ApprovalsTab version={version} onChanged={changed} />
       </TabPanel>
     </Tabs>
   </Stack>
-);
+  );
+};
 
 ForgeReconciler.render(
   <React.StrictMode>
