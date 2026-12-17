@@ -36,13 +36,16 @@ import { normalizeStatus, outstandingQty, sortApprovals } from '../shared/normal
 import { ACTION_META, availableActions, canCompare, deriveViewer } from '../shared/buttons.js';
 import { buildActionCall, cancelNeedsReason, validateQuote, validateReceipt } from '../shared/actions.js';
 import {
+  budgetEffectText,
   commentRequired,
   dateOrEmpty,
   describeAction,
   formatDate,
   formatMoney,
+  matchTexts,
   parseAmount,
   roleLabel,
+  showsQuoteHint,
   stepStatusText,
   submitChecks,
 } from '../shared/format.js';
@@ -80,6 +83,8 @@ const BudgetStrip = ({ budget, currency }) => {
     return <Text color="color.text.subtle">No budget information is available for this cost center.</Text>;
   }
   const money = (v) => formatMoney(v, currency);
+  // How this request relates to the figures (null = rejected/cancelled: no effect shown).
+  const effect = budgetEffectText(budget);
   return (
     <Stack space="space.100">
       <Inline space="space.300" shouldWrap>
@@ -95,11 +100,16 @@ const BudgetStrip = ({ budget, currency }) => {
         <Field label="Remaining">
           <Text>{money(budget.remaining)}</Text>
         </Field>
-        <Field label="Remaining after this request">
-          <Text color={budget.overBudget ? 'color.text.danger' : 'color.text'}>{money(budget.after)}</Text>
-        </Field>
+        {effect ? (
+          <Field label={effect.label}>
+            <Text color={budget.overBudget ? 'color.text.danger' : 'color.text'}>{money(budget.after)}</Text>
+          </Field>
+        ) : null}
       </Inline>
-      {budget.overBudget ? (
+      {effect ? <Text color="color.text.subtle">{effect.note}</Text> : null}
+      {!effect ? (
+        <Text color="color.text.subtle">This request does not count against the budget.</Text>
+      ) : budget.overBudget ? (
         <Inline space="space.100" alignBlock="center">
           <Lozenge appearance="removed" isBold>
             ✖ Over budget
@@ -159,7 +169,7 @@ const LinesTable = ({ lines, currency }) => (
 );
 
 /** Quote table; requester can pick a quote while the request is a draft. */
-const QuotesTable = ({ quotes, currency, selectedQuoteId, canSelect, onSelect }) => (
+const QuotesTable = ({ quotes, currency, selectedQuoteId, canSelect, onSelect, state }) => (
   <DynamicTable
     label="Vendor quotes"
     head={makeHead(['Vendor', 'Total', 'Days', 'Valid until', 'Terms', ''])}
@@ -179,9 +189,30 @@ const QuotesTable = ({ quotes, currency, selectedQuoteId, canSelect, onSelect })
         ),
       ])
     )}
-    emptyView={<EmptyState header="No quotes yet" description="Add a quote to compare vendors before submitting." />}
+    emptyView={
+      // The "add a quote" hint only makes sense while quotes can still be added.
+      <EmptyState header="No quotes yet" description={showsQuoteHint(state) ? 'Add a quote to compare vendors before submitting.' : undefined} />
+    }
   />
 );
+
+/**
+ * Small "demo mode" marker for trail steps and activity events that were only
+ * allowed because demo mode relaxed segregation of duties. It carries text,
+ * so the meaning never depends on colour alone.
+ */
+const DemoMark = ({ on }) => (on ? <Lozenge appearance="moved">demo mode</Lozenge> : null);
+
+/** Text cell, followed by the demo-mode marker when the row was a demo-mode decision. */
+const WithDemoMark = ({ text, demo }) =>
+  demo ? (
+    <Inline space="space.050" alignBlock="center" shouldWrap>
+      <Text>{text}</Text>
+      <DemoMark on />
+    </Inline>
+  ) : (
+    text
+  );
 
 /** Approval trail: step, approver name + role, decision, time, comment. */
 const ApprovalTrail = ({ approvals }) => (
@@ -196,7 +227,7 @@ const ApprovalTrail = ({ approvals }) => (
           <Person row={a} prefix="approver" fallback="Unassigned" />
           <Text>({a.roleLabel || roleLabel(a.role)})</Text>
         </Inline>,
-        stepStatusText(a.status),
+        <WithDemoMark text={stepStatusText(a.status)} demo={a.demoMode === true} />,
         a.decidedAt ? formatDate(a.decidedAt) : '-',
         a.comment || '-',
       ])
@@ -205,18 +236,24 @@ const ApprovalTrail = ({ approvals }) => (
   />
 );
 
-/** Three-way match block shown after ordering. */
-const MatchBlock = ({ match, currency }) => (
+/**
+ * Three-way match block shown after ordering. Quantities (`ordered`,
+ * `received`) are plain unit counts; the money values are shown separately.
+ */
+const MatchBlock = ({ match, currency }) => {
+  const t = matchTexts(match, currency);
+  return (
   <Stack space="space.100">
+    <Text>{t.quantities}</Text>
     <Inline space="space.300" shouldWrap>
-      <Field label="Ordered">
-        <Text>{formatMoney(match.ordered, currency)}</Text>
+      <Field label="Ordered value">
+        <Text>{t.orderedValue}</Text>
       </Field>
-      <Field label="Received">
-        <Text>{formatMoney(match.received, currency)}</Text>
+      <Field label="Received value">
+        <Text>{t.receivedValue}</Text>
       </Field>
       <Field label="Variance">
-        <Text>{formatMoney(match.variance, currency)}</Text>
+        <Text>{t.variance}</Text>
       </Field>
     </Inline>
     {(match.flags || []).length === 0 ? (
@@ -229,7 +266,8 @@ const MatchBlock = ({ match, currency }) => (
       ))
     )}
   </Stack>
-);
+  );
+};
 
 /** Last 10 audit events with a source badge each. */
 const ActivityList = ({ activity }) => (
@@ -237,7 +275,7 @@ const ActivityList = ({ activity }) => (
     label="Recent activity"
     head={makeHead(['When', 'Source', 'Actor', 'Event'])}
     rows={activity.map((e, i) =>
-      makeRow(`act-${i}`, [formatDate(e.at), <SourceBadge source={e.source} />, <Person row={e} prefix="actor" />, e.summary || e.event || '-'])
+      makeRow(`act-${i}`, [formatDate(e.at), <SourceBadge source={e.source} />, <Person row={e} prefix="actor" />, <WithDemoMark text={e.summary || e.event || '-'} demo={e.demoMode === true} />])
     )}
     emptyView={<EmptyState header="No activity yet" description="Events appear as people and agents work on this request." />}
   />
@@ -707,6 +745,7 @@ const App = () => {
           currency={currency}
           selectedQuoteId={request.selectedQuoteId}
           canSelect={request.state === 'DRAFT' && viewer.isRequester}
+          state={request.state}
           onSelect={(q) => setDialog({ type: 'select_quote', quote: q })}
         />
       </Section>

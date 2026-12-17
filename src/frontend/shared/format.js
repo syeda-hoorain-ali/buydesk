@@ -357,3 +357,68 @@ export function submitChecks(status) {
   const warnings = (policy.warnings || []).map((w) => w.message || String(w));
   return { blockers, warnings, blocked: blockers.length > 0 };
 }
+
+/**
+ * Format a quantity of items as a plain whole number with a unit word,
+ * e.g. 1 -> "1 unit", 12 -> "12 units". Quantities are NEVER money: the
+ * three-way match block used to pass them to formatMoney and showed
+ * "US$1.00" for one laptop.
+ *
+ * @param {number|string|null|undefined} qty
+ * @returns {string}
+ */
+export function formatQuantity(qty) {
+  if (qty === null || qty === undefined || qty === '' || Number.isNaN(Number(qty))) return '-';
+  const n = Number(qty);
+  // Integer quantities are the normal case; keep any fraction as-is just in case.
+  const text = Number.isInteger(n) ? n.toLocaleString('en-US') : String(n);
+  return `${text} ${n === 1 ? 'unit' : 'units'}`;
+}
+
+/**
+ * Display texts for the panel's three-way match block. The service's match
+ * view has quantities (`ordered`, `received`) and money values
+ * (`orderedValue`, `receivedValue`, `variance`); this keeps them apart.
+ *
+ * @param {{ordered?:number, received?:number, orderedValue?:number, receivedValue?:number, variance?:number}} match
+ * @param {string} [currency]
+ * @param {string} [locale]
+ * @returns {{quantities:string, orderedValue:string, receivedValue:string, variance:string}}
+ */
+export function matchTexts(match, currency = 'USD', locale) {
+  const m = match || {};
+  return {
+    quantities: `Ordered ${formatQuantity(m.ordered)}, received ${formatQuantity(m.received)}`,
+    orderedValue: formatMoney(m.orderedValue, currency, locale),
+    receivedValue: formatMoney(m.receivedValue, currency, locale),
+    variance: formatMoney(m.variance, currency, locale),
+  };
+}
+
+/**
+ * Label and help text for the panel's "after this request" figure, from the
+ * service's budget `effect` (see docs/UI_NEEDS.md, budget view):
+ *   pending  -> the request is not counted yet; `after` deducts it
+ *   included -> already in spent/committed; `after` equals `remaining`
+ *   none     -> rejected/cancelled; no effect is shown (null)
+ *
+ * @param {{effect?:string}} budget
+ * @returns {{label:string, note:string}|null}
+ */
+export function budgetEffectText(budget) {
+  const effect = (budget && budget.effect) || 'pending';
+  if (effect === 'none') return null;
+  if (effect === 'included') {
+    return { label: 'Remaining (this request included)', note: 'This request is already counted in Spent or Committed.' };
+  }
+  return { label: 'Remaining after this request', note: 'This request is not counted yet; it is deducted here.' };
+}
+
+/**
+ * Whether the "add a quote to compare vendors" hint applies: only while the
+ * requester can still add quotes (DRAFT or CHANGES_REQUESTED).
+ * @param {string} state request state
+ */
+export function showsQuoteHint(state) {
+  return state === 'DRAFT' || state === 'CHANGES_REQUESTED';
+}

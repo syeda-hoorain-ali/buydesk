@@ -118,3 +118,27 @@ test('personOf prefers server names and falls back to the accountId', async () =
   assert.deepEqual(personOf({ actorName: ' ', actor: null }, 'actor'), { name: null, accountId: null });
   assert.deepEqual(personOf(null, 'actor'), { name: null, accountId: null });
 });
+
+// Live test: the match block showed "Ordered US$1.00, Received US$1.00" for
+// quantity 1 of a US$2,000 line. Quantities are unit counts, values are money.
+test('match block keeps quantities as units and values as money', async () => {
+  const { formatQuantity, matchTexts } = await import('../../src/frontend/shared/format.js');
+  assert.equal(formatQuantity(1), '1 unit');
+  assert.equal(formatQuantity(12), '12 units');
+  assert.equal(formatQuantity(null), '-');
+  const t = matchTexts({ ordered: 1, received: 1, orderedValue: 2000, receivedValue: 2000, variance: 0 }, 'USD', 'en-US');
+  assert.equal(t.quantities, 'Ordered 1 unit, received 1 unit');
+  assert.equal(t.orderedValue, '$2,000.00');
+  assert.equal(t.receivedValue, '$2,000.00');
+  assert.equal(t.variance, '$0.00');
+});
+
+test('budget effect label follows the service effect; quote hint only while editable', async () => {
+  const { budgetEffectText, showsQuoteHint } = await import('../../src/frontend/shared/format.js');
+  assert.equal(budgetEffectText({ effect: 'pending' }).label, 'Remaining after this request');
+  assert.match(budgetEffectText({ effect: 'included' }).label, /included/);
+  assert.equal(budgetEffectText({ effect: 'none' }), null);
+  assert.equal(showsQuoteHint('DRAFT'), true);
+  assert.equal(showsQuoteHint('CHANGES_REQUESTED'), true);
+  for (const s of ['APPROVED', 'CLOSED', 'PENDING_APPROVAL', 'ORDERED']) assert.equal(showsQuoteHint(s), false);
+});
