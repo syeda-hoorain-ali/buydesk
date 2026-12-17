@@ -221,6 +221,17 @@ function cleanBudgets(call, cc, i) {
  * the COMPLETE list: a cost center that is missing from it is removed, but
  * only when no request uses it (otherwise VALIDATION names it, so history and
  * budgets of real requests are never orphaned).
+ *
+ * Every cost center must end up with at least one budget (sent now, or
+ * already stored): with no budget at all there is nothing to check spending
+ * against. (A request filed while its period has no budget and no earlier one
+ * to carry forward still needs a Finance override, see budget.js impactFor.)
+ *
+ * Removal is a SOFT deactivation (group mapping dropped, row kept with
+ * is_active = 0). The "no request uses it" check and the removal are two
+ * statements, so a request could be drafted in between; because the row is
+ * kept, that request still has a valid cost center and nothing is orphaned.
+ * Adding the same code again later reactivates the row.
  */
 async function saveCostCenters(call, payload) {
   const list = payload.costCenters;
@@ -240,6 +251,17 @@ async function saveCostCenters(call, payload) {
   const codes = cleaned.map((c) => c.code);
   if (new Set(codes).size !== codes.length) throw fail('VALIDATION', 'costCenters: each code may appear only once.');
 
+  // At least one budget per cost center: sent in this payload, or stored already.
+  const noBudget = [];
+  for (const cc of cleaned) {
+    if (cc.budgets.length > 0) continue;
+    const row = await call.repos.costCenters.getByCode(cc.code);
+    if (!row || (await call.repos.budgets.listByCostCenter(row.id)).length === 0) noBudget.push(cc.code);
+  }
+  if (noBudget.length) {
+    throw fail('VALIDATION', `costCenters: ${noBudget.join(', ')} ${noBudget.length === 1 ? 'has' : 'have'} no budget. Set a budget amount for every cost center.`);
+  }
+
   // Removals first, so a refused removal changes nothing.
   const existing = await call.repos.costCenters.list();
   const removed = existing.filter((cc) => !codes.includes(cc.code));
@@ -248,10 +270,11 @@ async function saveCostCenters(call, payload) {
   if (inUse.length) {
     throw fail('VALIDATION', `costCenters: ${inUse.join(', ')} cannot be removed because requests use ${inUse.length === 1 ? 'it' : 'them'}. Keep ${inUse.length === 1 ? 'it' : 'them'} in the list.`);
   }
-  for (const cc of removed) {
-    await call.repos.budgets.deleteByCostCenter(cc.id);
-    await call.repos.costCenters.delete(cc.id);
-  }
+  // Deactivate (never hard-delete): its cost_center_groups rows are deleted so
+  // nobody defaults to it, and it disappears from every picker, but a request
+  // created during this save still points at a real row. Budgets are kept so
+  // re-adding the code restores them.
+  for (const cc of removed) await call.repos.costCenters.deactivate(cc.id);
 
   for (const cc of cleaned) {
     let row = await call.repos.costCenters.getByCode(cc.code);

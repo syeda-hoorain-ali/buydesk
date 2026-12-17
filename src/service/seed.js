@@ -220,7 +220,7 @@ export async function removeDemoData(call) {
 
   // Keep a demo cost center when a real request still uses it.
   const keptCostCenters = [];
-  for (const cc of (await call.repos.costCenters.list()).filter((c) => c.isDemo)) {
+  for (const cc of (await call.repos.costCenters.listAll()).filter((c) => c.isDemo)) {
     if ((await call.repos.requests.list({ costCenterId: cc.id, limit: 1 })).length) keptCostCenters.push(cc.code);
   }
   let removedCostCenters = 0;

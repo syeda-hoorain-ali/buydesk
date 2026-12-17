@@ -213,7 +213,8 @@ export async function loadRoles(call, accountId) {
   const [groupList, isAdmin, costCenters, mapping] = await Promise.all([
     call.groupsOf(accountId),
     safely(() => call.jira.isAdmin(accountId), false),
-    call.repos.costCenters.list(),
+    // listAll: a removed (deactivated) cost center's finance account still oversees its old requests.
+    call.repos.costCenters.listAll(),
     call.repos.costCenters.listGroups(),
   ]);
   const isFinance = Boolean(roles.financeGroup && groupList.includes(roles.financeGroup))

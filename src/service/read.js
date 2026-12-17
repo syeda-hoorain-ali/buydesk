@@ -7,10 +7,10 @@ import { canRead, loadVisibleRequest } from './access.js';
 import { budgetFor, budgetView, budgetWarning, impactOf } from './budget.js';
 import { canSeeBudget, isAccountId, isFinanceFor } from './call.js';
 import { costCenterView, findCostCenter, resolveCostCenter } from './costCenters.js';
-import { toCsv } from './csv.js';
+import { csvCell } from './csv.js';
 import { fail } from './errors.js';
 import { evaluateRequest, policyView } from './policyEval.js';
-import { roleLabel } from './steps.js';
+import { isLiveStep, roleLabel } from './steps.js';
 import { activityView, requestView } from './views.js';
 
 /** '2027-Q1' or '2027-02' -> a date inside that period; undefined -> today. */
@@ -92,6 +92,7 @@ async function openStepsFor(call) {
     const request = await call.repos.requests.getById(step.requestId);
     if (!request || request.status !== 'PENDING_APPROVAL' || request.requesterAccountId === call.ctx.accountId) continue;
     if (step.approverId !== call.ctx.accountId && !isFinanceFor(roles, request)) continue;
+    if (!(await isLiveStep(call, step))) continue; // an older round's leftover, not a real task
     result.push({ step, request });
   }
   return result;
@@ -166,7 +167,8 @@ export async function listRequests(call, input) {
   let rows = await visibleRequests(call, filters);
   const names = await call.userNames(rows.map((r) => r.requesterAccountId));
   if (requesterName) rows = rows.filter((r) => (names[r.requesterAccountId] ?? '').toLowerCase().includes(requesterName));
-  const centers = new Map((await call.repos.costCenters.list()).map((c) => [c.id, c]));
+  // listAll: old requests of a removed (deactivated) cost center still show its code.
+  const centers = new Map((await call.repos.costCenters.listAll()).map((c) => [c.id, c]));
   return {
     currency: call.cfg.currency,
     requests: rows.map((r) => ({
@@ -233,6 +235,7 @@ export async function getDashboard(call) {
     if (waitedMs < thresholdMs) continue;
     const request = await call.repos.requests.getById(step.requestId);
     if (!request || request.status !== 'PENDING_APPROVAL' || !(await canRead(call, request))) continue;
+    if (!(await isLiveStep(call, step))) continue;
     waiting.push({ step, request, waitedMs });
   }
   const names = await call.userNames(waiting.map((w) => w.step.approverId));
@@ -271,44 +274,55 @@ export async function listAudit(call, input) {
   };
 }
 
-/** CSV export paging: rows per database round trip, and the most rows one export returns. */
+/** CSV export paging: rows per database round trip, and the most rows and bytes one export returns. */
 export const AUDIT_EXPORT_PAGE = 1000;
-export const AUDIT_EXPORT_MAX_ROWS = 20_000;
+export const AUDIT_EXPORT_MAX_ROWS = 2_000;
+export const AUDIT_EXPORT_MAX_BYTES = 4 * 1024 * 1024;
 
 /**
  * exportAuditCsv {afterSeq?}: GLOBAL Finance and admins only (FR-31); a cost
- * center's finance account cannot export the whole company's trail. Reads the
- * trail in pages of 1,000 (keyset paging by seq) and stops at 20,000 rows; when
- * more exist, `truncated` is true and `nextAfterSeq` says where the next
- * export should continue (pass it back as afterSeq).
+ * center's finance account cannot export the whole company's trail.
+ *
+ * One call returns at most 2,000 rows and about 4 MB of CSV (a resolver
+ * response must stay small), oldest first, read in keyset pages by seq.
+ * The answer ALWAYS carries:
+ *  - `truncated`: true when more events exist after this chunk;
+ *  - `nextAfterSeq`: the seq of the last exported row (or the afterSeq that
+ *    was passed when nothing was exported). Pass it back as afterSeq to get
+ *    the next chunk; keep going while truncated is true.
  */
 export async function exportAuditCsv(call, input = {}) {
   const roles = await call.roles();
   if (!roles.isFinance && !roles.isAdmin) throw fail('FORBIDDEN', 'Only Finance and Jira admins can export the audit trail.');
   const startAfter = input.afterSeq === undefined || input.afterSeq === null ? 0 : Number(input.afterSeq);
   if (!Number.isSafeInteger(startAfter) || startAfter < 0) throw fail('VALIDATION', 'afterSeq: must be a whole number of 0 or more.');
-  const events = [];
+  const header = ['seq', 'at', 'requestNo', 'actorAccountId', 'source', 'clientLabel', 'eventType', 'payload'];
+  const csvLine = (cells) => cells.map(csvCell).join(',');
+  const lines = [csvLine(header)];
+  let bytes = Buffer.byteLength(lines[0]);
   let after = startAfter;
   let truncated = false;
-  for (;;) {
+  // Read pages until the trail ends or a limit is hit. Each line is sized
+  // as it is added (+2 bytes for the CRLF separator) so the byte cap holds.
+  outer: for (;;) {
     const page = await call.repos.audit.listPage(after, AUDIT_EXPORT_PAGE);
-    const room = AUDIT_EXPORT_MAX_ROWS - events.length;
-    events.push(...page.slice(0, room));
-    if (page.length > room) {
-      truncated = true;
-      break;
+    for (const e of page) {
+      const line = csvLine([e.seq, e.at, e.requestNo, e.actorAccountId, e.source, e.clientLabel, e.eventType, e.payload]);
+      const size = Buffer.byteLength(line) + 2;
+      if (lines.length - 1 >= AUDIT_EXPORT_MAX_ROWS || bytes + size > AUDIT_EXPORT_MAX_BYTES) {
+        truncated = true;
+        break outer;
+      }
+      lines.push(line);
+      bytes += size;
+      after = e.seq;
     }
     if (page.length < AUDIT_EXPORT_PAGE) break;
-    after = page.at(-1).seq;
-    if (events.length >= AUDIT_EXPORT_MAX_ROWS) {
-      truncated = (await call.repos.audit.listPage(after, 1)).length > 0;
-      break;
-    }
   }
-  const header = ['seq', 'at', 'requestNo', 'actorAccountId', 'source', 'clientLabel', 'eventType', 'payload'];
-  const rows = events.map((e) => [e.seq, e.at, e.requestNo, e.actorAccountId, e.source, e.clientLabel, e.eventType, e.payload]);
-  const nextAfterSeq = truncated ? events.at(-1).seq : null;
-  await call.audit({ eventType: 'AUDIT_EXPORTED', payload: { rows: rows.length, afterSeq: startAfter, truncated } });
-  return { filename: `buydesk-audit-${call.today}.csv`, rows: rows.length, truncated, nextAfterSeq, csv: toCsv(header, rows) };
+  // Hitting the row cap exactly at the end of the trail is not "truncated".
+  if (!truncated && lines.length - 1 >= AUDIT_EXPORT_MAX_ROWS) truncated = (await call.repos.audit.listPage(after, 1)).length > 0;
+  const rows = lines.length - 1;
+  await call.audit({ eventType: 'AUDIT_EXPORTED', payload: { rows, afterSeq: startAfter, nextAfterSeq: after, truncated } });
+  return { filename: `buydesk-audit-${call.today}.csv`, rows, truncated, nextAfterSeq: after, csv: lines.join('\r\n') };
 }
 

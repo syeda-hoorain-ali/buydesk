@@ -8,7 +8,7 @@
  * NOT a security control: authorization never depends on it.
  */
 import { applyDecision, canDecide, canTransition, openStep, transition, validateString } from '../domain/index.js';
-import { loadVisibleRequest, requirePerson, requireRequester } from './access.js';
+import { loadVisibleRequest, requireNotRequester, requirePerson, requireRequester } from './access.js';
 import { impactOf } from './budget.js';
 import { fail } from './errors.js';
 import { conflict } from './edit.js';
@@ -16,7 +16,7 @@ import { syncJira } from './jiraSync.js';
 import { approversFor, evaluateRequest, policyView } from './policyEval.js';
 import { quoteLineUpdates, quoteOf } from './quotes.js';
 import { isAccountId, isFinanceFor } from './call.js';
-import { currentRound, roleLabel, skipPendingSteps, startNewRound } from './steps.js';
+import { currentRound, retireStaleRounds, roleLabel, startNewRound } from './steps.js';
 
 /** Throw CONFIRMATION_REQUIRED (with a summary) unless confirm === true. */
 function requireConfirm(input, summary, details) {
@@ -31,6 +31,35 @@ function linesWithQuote(lines, quote) {
   const { updates } = quoteLineUpdates(lines, quote);
   const next = lines.map((l) => ({ ...l, ...(updates.find((u) => u.lineNo === l.lineNo)?.fields ?? {}) }));
   return { lines: next, updates };
+}
+
+/**
+ * Clean up after a submit (or an edit while pending) that lost the version check. Only the step ids this
+ * call created are ever touched (never someone else's), and:
+ *  - request NOT pending (it was cancelled, edited back, ...): our steps are
+ *    retired (skipped) because nobody should be asked to approve them;
+ *  - request pending (the other submit won): if the live round also holds the
+ *    winner's steps, ours are duplicates in the same round and are skipped;
+ *    if the live round is ours alone (we started a newer round than the
+ *    winner, superseding theirs), our steps ARE the live chain and stay.
+ * Finally the repair check makes sure a pending request has exactly one
+ * open step (it rolls forward, never undoes a decision).
+ * @param {object} call
+ * @param {object} request the request as this call read it
+ * @param {string[]} createdIds ids of the steps this call inserted
+ */
+export async function retireLosingRound(call, request, createdIds) {
+  const mine = new Set(createdIds);
+  const fresh = await call.repos.requests.getById(request.id);
+  const live = currentRound(await call.repos.approvalSteps.listByRequest(request.id));
+  const pending = fresh?.status === 'PENDING_APPROVAL';
+  const othersInLiveRound = live.some((s) => !mine.has(s.id));
+  if (!pending || othersInLiveRound) {
+    for (const s of live.filter((x) => mine.has(x.id) && (x.status === 'open' || x.status === 'waiting'))) {
+      await call.repos.approvalSteps.updateIfStatus(s.id, s.status, { status: 'skipped' });
+    }
+  }
+  if (pending) await rollForwardApproval(call, request.id);
 }
 
 /**
@@ -63,7 +92,10 @@ export async function submitRequest(call, input) {
     });
   }
   const chainText = evaluation.chain.map((s) => `${s.stepNo}. ${roleLabel(s.role)}`).join(', ');
-  const overText = evaluation.impact.overBudget ? ` It is ${call.fmt(evaluation.impact.amountOverMinor)} over the remaining budget, so Finance must add an override note.` : '';
+  // No budget at all (hasBudget false) counts as over budget too: Finance must override.
+  const overText = !evaluation.status.hasBudget
+    ? ` No budget is set for this cost center and period, so Finance must add an override note.`
+    : evaluation.impact.overBudget ? ` It is ${call.fmt(evaluation.impact.amountOverMinor)} over the remaining budget, so Finance must add an override note.` : '';
   requireConfirm(
     input,
     `Submit ${request.requestNo} "${request.title}" for ${call.fmt(evaluation.totalMinor)}${quote ? ` with ${quote.vendor}` : ''}? Approvals: ${chainText}.${overText}`,
@@ -78,6 +110,10 @@ export async function submitRequest(call, input) {
   // A crash before 3 leaves the request in its old state; listMyApprovals,
   // reminders and decideRequest only act on PENDING_APPROVAL requests, so the
   // unused round is harmless and the next submit supersedes it.
+  //
+  // Double submit (two confirmed calls at once): both create a round, only
+  // one wins the version check. The loser must not touch the winner's steps,
+  // see retireLosingRound.
   for (const u of updates) {
     const line = storedLines.find((l) => l.lineNo === u.lineNo);
     await call.repos.lines.update(line.id, u.fields);
@@ -91,8 +127,8 @@ export async function submitRequest(call, input) {
     selectedQuoteId: quote ? quote.id : undefined,
   }, call.now);
   if (!saved) {
-    // Someone else changed the request first: retire the round we just opened.
-    await skipPendingSteps(call, request);
+    // Someone else changed the request first (often: the same person's second click).
+    await retireLosingRound(call, request, steps.map((s) => s.id));
     throw conflict(request);
   }
   await call.audit({
@@ -186,23 +222,38 @@ export async function decideRequest(call, input) {
 
   const status = transition(request.status, event);
   // Write order (commit point last, every step safe to crash after):
+  //   0. over budget at the last step: INSERT the Finance override step as
+  //      'waiting' FIRST. From then on the round is never "all approved", so
+  //      neither a crash nor the repair job can turn the request APPROVED
+  //      without Finance (a stray waiting Finance step is harmless: it is
+  //      only reached after the current step is approved);
   //   1. record the decision on the step with a compare-and-swap on its
   //      status (and assigned approver): two clicks can never both count;
-  //   2. open the next step, or add the Finance override step;
+  //   2. open the next step (the following one, or the Finance step);
   //   3. move the request with the optimistic version check.
   // If we crash after 1 or 2, the repair job (rollForwardApproval) finishes
   // the move from the recorded decisions.
+  let financeStep = null;
+  if (addFinance) {
+    financeStep = { id: call.repos.newId(), requestId: request.id, roundNo: step.roundNo, ...addFinance, status: 'waiting', openedAt: null };
+    await call.repos.approvalSteps.insert(financeStep);
+  }
   const decided = nextSteps.find((s) => s.id === step.id);
   const recorded = await call.repos.approvalSteps.updateIfStatus(step.id, 'open', {
     status: decision === 'changes' ? 'changes_requested' : decided.status,
     decidedAt: call.now, decidedBy: call.ctx.accountId, comment, source: call.ctx.source,
   }, live.find((s) => s.id === step.id).approverId);
-  if (!recorded) throw conflict(request);
-  let nextStep = nextSteps.find((s) => s.status === 'open' && s.id !== step.id);
-  if (nextStep) await call.repos.approvalSteps.updateIfStatus(nextStep.id, 'waiting', { status: 'open', openedAt: call.now });
-  if (addFinance) {
-    nextStep = { id: call.repos.newId(), requestId: request.id, roundNo: step.roundNo, ...addFinance, status: 'open', openedAt: call.now };
-    await call.repos.approvalSteps.insert(nextStep);
+  if (!recorded) {
+    // Someone else decided (or reassigned) the step first: retire our Finance step.
+    if (financeStep) await call.repos.approvalSteps.updateIfStatus(financeStep.id, 'waiting', { status: 'skipped' });
+    throw conflict(request);
+  }
+  let nextStep = financeStep ?? nextSteps.find((s) => s.status === 'open' && s.id !== step.id);
+  if (nextStep) {
+    await call.repos.approvalSteps.updateIfStatus(nextStep.id, 'waiting', { status: 'open', openedAt: call.now });
+    nextStep = { ...nextStep, status: 'open', openedAt: call.now };
+  }
+  if (financeStep) {
     await call.audit({ request, eventType: 'FINANCE_OVERRIDE_REQUIRED', payload: { amountOver: call.dec(impact.amountOverMinor) } });
   }
   const saved = await call.repos.requests.update(request.id, request.version, {
@@ -277,14 +328,24 @@ export async function rollForwardApproval(call, requestId) {
   for (let i = 0; i < 3; i += 1) {
     const request = await call.repos.requests.getById(requestId);
     if (!request || request.status !== 'PENDING_APPROVAL') return null;
+    // Older rounds must not keep open steps (a crash inside startNewRound).
+    const retired = await retireStaleRounds(call, request);
     const live = currentRound(await call.repos.approvalSteps.listByRequest(request.id));
-    if (openStep(live)) return null; // consistent
+    if (openStep(live)) return retired ? { action: 'retired-old-round' } : null; // consistent
     const fix = approvalFix(live);
     if (fix.open) {
       if (await call.repos.approvalSteps.updateIfStatus(fix.open.id, 'waiting', { status: 'open', openedAt: call.now })) {
         return { action: 'opened-next-step', stepNo: fix.open.stepNo };
       }
       continue;
+    }
+    if (fix.event === 'APPROVE_LAST') {
+      // Last line of defence: never complete an approval that is over budget
+      // (or has no budget) without a Finance step, even for steps written by
+      // an older version or by hand. Add the Finance step instead.
+      const added = await addMissingFinanceStep(call, request, live);
+      if (added) return added;
+      if (added === false) return null; // no Finance approver: leave it for a person
     }
     if (fix.status) {
       const ok = await call.repos.requests.update(request.id, request.version, {
@@ -303,12 +364,47 @@ export async function rollForwardApproval(call, requestId) {
 }
 
 /**
+ * Before the repair job approves a request: if it is over budget now and its
+ * live round has no Finance step, add an open Finance step (and audit
+ * FINANCE_OVERRIDE_REQUIRED) instead of approving.
+ * Two overlapping repair runs could both insert one; both then keep only the
+ * step with the smallest id and skip the other, so exactly one stays open.
+ * @returns {Promise<null|false|{action:string, stepNo:number}>} null: nothing
+ *   needed (approve), false: needed but no Finance approver is configured
+ */
+async function addMissingFinanceStep(call, request, live) {
+  if (live.some((s) => s.role === 'finance')) return null;
+  const costCenter = await call.repos.costCenters.getById(request.costCenterId);
+  if (!costCenter) return false;
+  const { impact } = await impactOf(call, request, costCenter);
+  if (!impact.overBudget) return null;
+  const financeId = approversFor(call, costCenter).finance;
+  if (!financeId || financeId === request.requesterAccountId) return false;
+  const stepNo = live.reduce((max, s) => Math.max(max, s.stepNo), 0) + 1;
+  await call.repos.approvalSteps.insert({
+    id: call.repos.newId(), requestId: request.id, roundNo: live[0].roundNo, stepNo, role: 'finance', approverId: financeId, status: 'open', openedAt: call.now,
+  });
+  const dupes = currentRound(await call.repos.approvalSteps.listByRequest(request.id))
+    .filter((s) => s.role === 'finance' && s.stepNo === stepNo && s.status === 'open')
+    .sort((a, b) => (a.id < b.id ? -1 : 1));
+  for (const extra of dupes.slice(1)) await call.repos.approvalSteps.updateIfStatus(extra.id, 'open', { status: 'skipped' });
+  await call.audit({ request, eventType: 'FINANCE_OVERRIDE_REQUIRED', payload: { amountOver: call.dec(impact.amountOverMinor), by: 'repair' } });
+  return { action: 'added-finance-step', stepNo };
+}
+
+/**
  * reassignStep {requestNo, approverAccountId, reason, stepNo?} (spec 11.6
  * "Approver leaves or is deactivated"): Finance (global, or the cost center's
  * finance account) or a Jira admin hands an open or waiting step of the live
  * round to someone else. A reason is required and audited. The usual rules
  * still apply: never the requester, and never someone who already approved
  * another step of this round (unless the admin allowed that).
+ *
+ * Segregation of duties: the caller must not be the requester of this request
+ * (a requester who is also Finance or admin could otherwise steer their own
+ * approval), and must not hand a step to themselves (that would let one
+ * person pick who approves AND approve). Every refusal is audited as a
+ * REFUSED event by the service wrapper (src/service/index.js).
  */
 export async function reassignStep(call, input) {
   requirePerson(call, 'reassign an approval step');
@@ -317,6 +413,7 @@ export async function reassignStep(call, input) {
   if (!roles.isAdmin && !isFinanceFor(roles, request)) {
     throw fail('FORBIDDEN', 'Only Finance or a Jira admin can reassign an approval step.', { request });
   }
+  requireNotRequester(call, request, 'reassign its approval steps');
   if (request.status !== 'PENDING_APPROVAL') {
     throw fail('INVALID_TRANSITION', `${request.requestNo} is ${request.status}; only steps of a pending request can be reassigned.`, { request });
   }
@@ -325,6 +422,9 @@ export async function reassignStep(call, input) {
   if (!isAccountId(newApprover)) throw fail('VALIDATION', 'approverAccountId: must be an Atlassian account id.', { request });
   if (newApprover === request.requesterAccountId) {
     throw fail('FORBIDDEN', 'The requester cannot approve their own request.', { request });
+  }
+  if (newApprover === call.ctx.accountId) {
+    throw fail('FORBIDDEN', 'You cannot reassign an approval step to yourself; pick someone else.', { request });
   }
   const live = currentRound(await call.repos.approvalSteps.listByRequest(request.id));
   const step = input.stepNo === undefined || input.stepNo === null

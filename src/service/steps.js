@@ -15,8 +15,15 @@ export function currentRound(steps) {
 }
 
 /**
- * Close the current round (if any) and start a fresh one from `chain`.
+ * Start a fresh round from `chain` and close the current one (if any).
  * Step 1 opens immediately; the others wait (steps run one at a time).
+ *
+ * Write order: the NEW round is inserted FIRST and the old round's pending
+ * steps are superseded AFTER. currentRound() always looks at the newest round,
+ * so at every moment a pending request has an open step: there is no window
+ * in which the repair job (rollForwardApproval) could see "no open step" and
+ * restart the chain itself, which would open a second step 1 in the round.
+ * Only steps of rounds OLDER than the one we inserted are touched.
  * @param {object} call
  * @param {object} request
  * @param {{stepNo:number, role:string, approverId:string}[]} chain
@@ -26,10 +33,6 @@ export async function startNewRound(call, request, chain) {
   const all = await call.repos.approvalSteps.listByRequest(request.id);
   const live = currentRound(all);
   const { superseded, steps } = resetSteps(live, chain);
-  for (const old of superseded) {
-    const before = live.find((s) => s.id === old.id);
-    if (before.status !== old.status) await call.repos.approvalSteps.update(old.id, { status: old.status });
-  }
   const roundNo = (live[0]?.roundNo ?? 0) + 1;
   const created = [];
   for (const s of steps) {
@@ -46,7 +49,39 @@ export async function startNewRound(call, request, chain) {
     await call.repos.approvalSteps.insert(row);
     created.push(row);
   }
+  // Now retire the previous round. Compare-and-swap on the status we read, so
+  // a decision recorded in between is never overwritten.
+  for (const old of superseded) {
+    const before = live.find((s) => s.id === old.id);
+    if (before.status !== old.status) await call.repos.approvalSteps.updateIfStatus(old.id, before.status, { status: old.status });
+  }
   return created;
+}
+
+/**
+ * True when `step` belongs to the newest round of its request. A step of an
+ * older round can still read 'open' for a moment while startNewRound runs
+ * (new round written first, old one retired after) or after a crash between
+ * the two; readers that list open steps skip such steps.
+ */
+export async function isLiveStep(call, step) {
+  return currentRound(await call.repos.approvalSteps.listByRequest(step.requestId)).some((s) => s.id === step.id);
+}
+
+/**
+ * Retire steps of OLDER rounds that are still open or waiting (left behind by
+ * a crash inside startNewRound). Compare-and-swap, so it is safe to run while
+ * a call is busy with the same request.
+ * @returns {Promise<number>} steps retired
+ */
+export async function retireStaleRounds(call, request) {
+  const all = await call.repos.approvalSteps.listByRequest(request.id);
+  const live = new Set(currentRound(all).map((s) => s.id));
+  let retired = 0;
+  for (const s of all.filter((x) => !live.has(x.id) && (x.status === 'open' || x.status === 'waiting'))) {
+    if (await call.repos.approvalSteps.updateIfStatus(s.id, s.status, { status: 'skipped' })) retired += 1;
+  }
+  return retired;
 }
 
 /** Mark every still-pending step of the live round as skipped (cancel, withdraw). */

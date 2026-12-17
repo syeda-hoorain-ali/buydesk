@@ -397,6 +397,10 @@ test('#13 budgets per period: named periods, carry-forward at rollover, and no b
   }));
   ccs.find((c) => c.code === 'DESIGN').budgets = [{ period: '2027-Q1', amount: 30000 }];
   ccs.push({ code: 'OPS', name: 'Operations', ownerAccountId: OMAR, groups: [] });
+  // A cost center needs at least one budget; the message names it.
+  assert.match((await services.saveSettings(as(PRIYA), { step: 'costCenters', payload: { costCenters: ccs } })).error.message, /OPS has no budget/);
+  // OPS gets a budget for a LATER quarter only, so today it has none to use or carry forward.
+  ccs.at(-1).budgets = [{ period: '2027-Q2', amount: 5000 }];
   assert.match((await services.saveSettings(as(PRIYA), { step: 'costCenters', payload: { costCenters: [{ ...ccs[0], budgets: [{ period: '2027-01', amount: 1 }] }, ...ccs.slice(1)] } })).error.message, /quarter such as 2027-Q1/);
   data(await services.saveSettings(as(PRIYA), { step: 'costCenters', payload: { costCenters: ccs } }));
   clock.advance(30 * 24 * HOUR); // 2027-01-15: a new quarter
@@ -407,7 +411,7 @@ test('#13 budgets per period: named periods, carry-forward at rollover, and no b
   const ops = data(await services.getBudgetStatus(as(SANA), { costCenter: 'OPS' }));
   assert.deepEqual([ops.hasBudget, ops.budget, ops.remaining, ops.warning.rule], [false, null, null, 'BUDGET_NOT_SET']);
   const policy = data(await services.checkPolicy(as(SANA), { costCenter: 'OPS', totalAmount: 100 }));
-  assert.equal(policy.overBudget, false);
+  assert.equal(policy.overBudget, true); // no budget is never "fine": Finance must override
   assert.ok(policy.warnings.some((w) => w.rule === 'BUDGET_NOT_SET'));
   const admin = data(await services.getSettings(as(PRIYA), {})).settings.costCenters.find((c) => c.code === 'MKT');
   assert.deepEqual([admin.budget, admin.budgetCarriedForwardFrom], [15000, '2026-Q4']);
@@ -475,10 +479,17 @@ test('#17 CSV export pages through the whole trail; overlapping reminder runs co
     VALUES (?, ?, '2026-12-16 08:00:00.000', ?, 'panel', 'BULK', 0, '{}')`);
   for (let i = 0; i < 2500; i += 1) insert.run(`bulk-${i}`, i + 1, MAYA);
   const before = rows(db, 'SELECT COUNT(*) AS n FROM audit_events')[0].n;
-  const out = data(await services.exportAuditCsv(as(SANA), {}));
-  assert.equal(out.rows, before);
-  assert.equal(out.truncated, false);
-  assert.equal(out.csv.split('\r\n').length, before + 1);
+  // At most 2,000 rows per call: follow nextAfterSeq until truncated is false.
+  const first = data(await services.exportAuditCsv(as(SANA), {}));
+  assert.deepEqual([first.rows, first.truncated, first.csv.split('\r\n').length], [2000, true, 2001]);
+  assert.equal(first.nextAfterSeq, 2000);
+  const second = data(await services.exportAuditCsv(as(SANA), { afterSeq: first.nextAfterSeq }));
+  assert.equal(second.truncated, false);
+  assert.equal(first.rows + second.rows, before + 1); // + the AUDIT_EXPORTED row of the first call
+  assert.ok(second.nextAfterSeq > first.nextAfterSeq);
+  // Nothing after the end: still a well-formed answer with both fields.
+  const empty = data(await services.exportAuditCsv(as(SANA), { afterSeq: Number.MAX_SAFE_INTEGER }));
+  assert.deepEqual([empty.rows, empty.truncated, empty.nextAfterSeq], [0, false, Number.MAX_SAFE_INTEGER]);
 
   const draft = await mayaDraft(services, { quantity: 1, unitPrice: 1000 });
   data(await services.submitRequest(as(MAYA), { requestNo: draft.requestNo, confirm: true }));
@@ -523,7 +534,7 @@ test('#20 saveSettings removes an unused cost center and refuses to remove one t
   const current = data(await services.getSettings(as(PRIYA), {})).settings.costCenters.map((c) => ({
     code: c.code, name: c.name, ownerAccountId: c.ownerAccountId, financeAccountId: c.financeAccountId, groups: c.groups,
   }));
-  data(await services.saveSettings(as(PRIYA), { step: 'costCenters', payload: { costCenters: [...current, { code: 'TMP', name: 'Temp', ownerAccountId: OMAR }] } }));
+  data(await services.saveSettings(as(PRIYA), { step: 'costCenters', payload: { costCenters: [...current, { code: 'TMP', name: 'Temp', ownerAccountId: OMAR, budget: 100 }] } }));
   const removed = data(await services.saveSettings(as(PRIYA), { step: 'costCenters', payload: { costCenters: current } }));
   assert.deepEqual(removed.saved.removed, ['TMP']);
   const refused = await services.saveSettings(as(PRIYA), { step: 'costCenters', payload: { costCenters: current.filter((c) => c.code !== 'DESIGN') } });

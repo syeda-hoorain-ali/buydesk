@@ -12,9 +12,9 @@ import { budgetStatus, periodFor, requestImpact } from '../domain/index.js';
  * yet (typical right after a quarter rollover), the newest EARLIER budget is
  * carried forward (`carriedForwardFrom` names its period). When the cost
  * center never had a budget at all, `hasBudget` is false and budget/remaining
- * are null: there is nothing to compare against, so nothing is "over budget"
- * (treating a missing budget as 0 would flag every request), and callers add
- * a BUDGET_NOT_SET warning instead.
+ * are null (not 0: "no budget" is shown as missing, not as an empty budget),
+ * callers add a BUDGET_NOT_SET warning, and impactFor treats the request as
+ * over budget, so Finance must approve with an override note.
  *
  * @param {object} call
  * @param {{id:string}} costCenter
@@ -35,18 +35,20 @@ export async function budgetFor(call, costCenter, opts = {}) {
 }
 
 /**
- * A request's effect on a budget status; with no budget configured nothing is
- * over budget (see budgetFor).
+ * A request's effect on a budget status. With NO budget configured the
+ * request is treated as over budget by its whole amount: spending without a
+ * budget must never pass silently, so policy adds a Finance step and the
+ * approver must write an override note (the BUDGET_NOT_SET warning explains why).
  */
 export function impactFor(status, totalMinor) {
-  if (!status.hasBudget) return { overBudget: false, amountOverMinor: 0, remainingAfterMinor: null };
+  if (!status.hasBudget) return { overBudget: true, amountOverMinor: Math.max(0, totalMinor), remainingAfterMinor: null };
   return requestImpact(status, totalMinor);
 }
 
 /** Warning text for a budget that is missing or carried forward, or null. */
 export function budgetWarning(status, costCenter) {
   if (!status.hasBudget) {
-    return { rule: 'BUDGET_NOT_SET', message: `No budget is set for ${costCenter.code} in ${status.period.label}; budget checks are skipped until Finance or an admin sets one.` };
+    return { rule: 'BUDGET_NOT_SET', message: `No budget is set for ${costCenter.code} in ${status.period.label}; so Finance must approve every request with an override note until Finance or an admin sets one.` };
   }
   if (status.carriedForwardFrom) {
     return { rule: 'BUDGET_CARRIED_FORWARD', message: `No budget is set for ${costCenter.code} in ${status.period.label}; the ${status.carriedForwardFrom} budget is used.` };

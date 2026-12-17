@@ -33,6 +33,8 @@ import { fail } from './errors.js';
 import { syncJira } from './jiraSync.js';
 import { evaluateRequest, policyView } from './policyEval.js';
 import { startNewRound } from './steps.js';
+// Circular import (approval.js uses conflict() from here); only used inside functions, so it is safe.
+import { retireLosingRound } from './approval.js';
 import { EDITABLE } from './views.js';
 
 /** States in which edits are possible at all. PENDING_APPROVAL edits reset approvals. */
@@ -88,7 +90,11 @@ export async function applyEdit(call, request, plan) {
     policySnapshot: evaluation.snapshot,
     selectedQuoteId: plan.selectedQuoteId,
   }, call.now);
-  if (!saved) throw conflict(request);
+  if (!saved) {
+    // Lost to a concurrent change: retire only the round THIS call opened (see retireLosingRound).
+    if (newRound) await retireLosingRound(call, request, newRound.map((s) => s.id));
+    throw conflict(request);
+  }
 
   // 6. lines.
   await writeLines(call, request, oldLines, newLines);
