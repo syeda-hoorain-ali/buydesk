@@ -9,18 +9,30 @@ render empty states (see `src/frontend/shared/normalize.js`). All money is DECIM
   Unknown / non-BuyDesk issue -> `NOT_FOUND` (the panel shows "Not a BuyDesk request").
 - **data:**
   ```
-  { currency,
+  { currency, demoMode,              // demoMode: true while an admin has demo mode on (panel banner)
     request: { requestNo, issueKey, title, state, total, needBy, justification, costCenter, version,
                selectedQuoteId, requester:{accountId, displayName},
                lines:[{lineNo, description, quantity, unitPrice, lineTotal, vendor, ordered?, received?}],
                quotes:[{id, vendor, total, deliveryDays, validUntil, terms}] },
-    budget: { budget, spent, committed, remaining, after, overBudget, amountOver },
+    budget: { period, budget, spent, committed, remaining, effect:'pending'|'included'|'none', after?, overBudget?, amountOver? },
     policy: { steps:[{role, label?, status:'done'|'open'|'pending'|'blocked'}], unmet:[{message}], warnings:[{message}] },
-    approvals: [{step, role, roleLabel?, status:'open'|'done'|'rejected'|'changes_requested'|'pending', decidedAt, comment, approver:{accountId, displayName}}],
-    match: {ordered, received, variance, flags:[{message}]} | null,
-    activity: [{at, source:'panel'|'rovo'|'mcp'|'system', actor|actorName, summary}],   // newest first, up to 10
+    approvals: [{step, role, roleLabel?, status:'open'|'done'|'rejected'|'changes_requested'|'pending', decidedAt, comment, approver:{accountId, displayName}, demoMode?:true}],
+    match: {ordered, received,                       // QUANTITIES (unit counts), never money
+            orderedValue, receivedValue, variance,   // money (decimal)
+            passed, accepted, flags:[{message}]} | null,
+    activity: [{at, source:'panel'|'rovo'|'mcp'|'system', actor|actorName, eventType, summary, demoMode?:true}],   // newest first, up to 10
     viewer: { accountId, isRequester, isOpenStepApprover, isProcurement, isFinance, isAdmin } }
   ```
+- **Budget view semantics (changed, live test):** `budget`, `spent`, `committed`, `remaining` are always the LIVE figures of
+  the request's cost center and period (the period of its submit date; today's for a never-submitted draft), computed exactly
+  like `getDashboard`/`getBudgetStatus` (nothing excluded, nothing cached, no stored snapshot). `effect` says how the request
+  relates to them: `pending` (DRAFT/CHANGES_REQUESTED, not counted yet: `after = remaining - total`), `included`
+  (PENDING_APPROVAL/APPROVED/ORDERED/PARTIALLY_RECEIVED/RECEIVED/CLOSED, already in committed or spent: `after = remaining`,
+  `overBudget` when remaining < 0), `none` (REJECTED/CANCELLED: no `after`/`overBudget`). The panel labels the figure
+  "Remaining after this request" (pending) or "Remaining (this request included)" (included) and hides it for `none`.
+- **Demo mode marks:** a trail step has `demoMode: true` when its decision was only allowed by demo mode (matched to the
+  DECISION audit event, which now carries `stepId` and `round`); an activity event has `demoMode: true` when its audit payload
+  has `demo_mode: true`. The panel shows a "demo mode" Lozenge (text, not colour alone) next to such rows.
 - `viewer` is needed because group membership and cost-center Finance accounts are server knowledge. Without it the UI falls back to
   `whoAmI` + request/approval account ids and shows no Procurement/Finance buttons (server still re-checks every click).
 
@@ -49,6 +61,9 @@ The panel does not yet expose add/remove line buttons (only edit of existing lin
 - `listRequests {filters:{state,costCenter,requester,source,from,to}}` -> `{currency, requests:[{requestNo,issueKey,title,state,total,costCenter,requester:{displayName},createdAt,source}]}`
   (`requester` is the requester's Jira accountId, picked with a UserPicker; `from`/`to` are `YYYY-MM-DD`; `source` is the source of the creating event.)
 - `listMyApprovals {}` -> `{currency, approvals:[{requestNo,issueKey,title,requester:{displayName},total,since,overBudget,amountOver,remainingAfter}]}`
+- After ANY successful write on the page (decision, submit, cancel, PO, receipt) the page bumps one shared version and ALL tabs
+  refetch (`getDashboard`, `listRequests`, `listMyApprovals`); a Refresh button does the same. The panel refetches
+  `getRequestStatus` after each of its actions. The page has no inner heading (Jira shows the page title).
 
 ## 4. Admin page
 - `getSetupStatus {}` -> `{steps:{project,currency,costCenters,policy,roles}: boolean, complete}`
@@ -110,3 +125,12 @@ Shapes the UI/actions can now rely on (all additive unless marked **changed**):
   (actions: `opened-next-step`, `completed-decision`, `restarted-chain`, `added-finance-step`, `retired-old-round`, `settled-receipts`).
 - `reassignStep`: FORBIDDEN when the caller is the request's requester or names themselves as the new approver.
 - `listMyApprovals` and the dashboard's `waitingLong` only list open steps of a request's CURRENT approval round.
+
+## 7. Demo mode
+- `saveSettings {step:'demoMode', payload:{enabled:boolean}}` (admin only) -> `{step:'demoMode', saved:{enabled}, setupSteps, complete}`;
+  audited as SETTINGS_CHANGED and DEMO_MODE_CHANGED. Seeding never switches it on.
+- `getSettings` and `getRequestStatus` return `demoMode: boolean` (banner on the admin page and panel).
+- `seedDemoData` result: `{requests, costCenters, period, issuesCreated, issuesQueued, setupComplete, singleAccount, demoMode,
+  demoModeRecommended, message?}` (`message` only when one account plays every role and demo mode is off).
+- Every decision, submit, PO or receipt that relied on demo mode is audited with `demo_mode: true`; `getRequestStatus` exposes
+  this per trail step and per activity event as `demoMode: true` (see section 1).

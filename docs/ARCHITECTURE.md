@@ -83,6 +83,15 @@ Budgets are stored per cost center and period (`quarter` or `month`); an empty p
 forward. Every cost center needs at least one budget (admin setup); a request whose period has no budget at all counts as
 over budget by its full amount (Finance step + override note, warning BUDGET_NOT_SET). Over budget at the last approval
 inserts a Finance step (as `waiting`, BEFORE the decision is recorded).
+Budget views: the dashboard, `getBudgetStatus` and the issue panel (`requestView` -> `panelBudget` in src/service/budget.js)
+all compute the LIVE figures of a cost center and period with nothing excluded, so they always agree. `excludeRequestNo` is
+only for policy/approval maths (`evaluateRequest`, `impactOf`: "would this request fit?"), never for displayed figures. The
+panel adds `effect`: `pending` (DRAFT/CHANGES_REQUESTED, deducted once in `after`), `included` (already in committed/spent,
+`after = remaining`) or `none` (REJECTED/CANCELLED).
+Demo mode (admin setting `demoMode`, `saveSettings {step:'demoMode', payload:{enabled}}`; `getSettings`/`getRequestStatus`
+return `demoMode`): one person may play every role; each relaxed check is audited with `demo_mode: true` (DECISION events
+also carry `stepId`/`round`), and `getRequestStatus` marks such trail steps and activity events with `demoMode: true`.
+`seedDemoData` returns `singleAccount`, `demoMode`, `demoModeRecommended` and a `message` when demo mode should be turned on.
 Rate limit: 30 write calls per account per 10 minutes -> RATE_LIMITED, counted from `audit_events` rows with `write_call = 1`
 (refused writes count too; no extra state table).
 Authorization matrix: spec section 11.1; segregation of duties: 11.2. Audit event on every state change, decision, quote add, setting change, refused attempt.
