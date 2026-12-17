@@ -158,6 +158,13 @@ permissions:
     - write:jira-work
     - read:jira-user
     - read:permission:jira
+  # Egress: lets backend functions call the Gemini API with fetch().
+  # The key itself is NOT stored here; it is an encrypted Forge variable (GEMINI_API_KEY).
+  external:
+    fetch:
+      backend:
+        - address: generativelanguage.googleapis.com
+          inScopeEUD: false
 `;
 writeFileSync(new URL('../manifest.yml', import.meta.url), manifest);
 console.log('manifest.yml written');
