@@ -11,7 +11,8 @@
  * This file wraps that API in the two-function db port described in
  * src/db/port.js. Table creation lives in src/db/migrate.js.
  */
-import sql from '@forge/sql';
+// Named import: the package exports `sql` by name, which avoids default-import interop differences in the bundler.
+import { sql } from '@forge/sql';
 
 /** Forge SQL rejects `undefined` parameters; send SQL NULL instead. */
 function normaliseParams(params = []) {

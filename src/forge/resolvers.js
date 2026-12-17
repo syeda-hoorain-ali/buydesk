@@ -6,11 +6,24 @@
  * tools all run the exact same rules. Identity always comes from
  * `req.context.accountId`, never from the payload.
  */
-import Resolver from '@forge/resolver';
+import * as resolverModule from '@forge/resolver';
 import { getServices } from './runtime.js';
 import { createJiraPort } from './ports/jira.js';
 
 /** Service methods the UI may call. People-only actions are included here: the UI is a person. */
+/**
+ * The Forge bundler treats this project as ESM (package.json "type": "module"),
+ * so a default import of the CommonJS @forge/resolver can arrive wrapped
+ * (`{ default: Resolver }`) or double-wrapped. Unwrap `.default` until we hold
+ * the class, so this works however the bundler interops.
+ */
+function unwrapDefault(mod) {
+  let value = mod;
+  while (value && typeof value !== 'function' && value.default) value = value.default;
+  return value;
+}
+const Resolver = unwrapDefault(resolverModule);
+
 export const UI_METHODS = [
   'getSetupStatus', 'getSettings', 'saveSettings', 'seedDemoData', 'removeDemoData',
   'getBudgetStatus', 'checkPolicy', 'getRequestStatus', 'listMyApprovals', 'listRequests', 'getDashboard',

@@ -12,10 +12,11 @@
  * example 404 when the work item was deleted) so the service can tell
  * "work item gone" apart from "Jira is down".
  */
-import api, { route } from '@forge/api';
+// Named imports avoid default-import interop differences in the Forge bundler.
+import { asApp, route } from '@forge/api';
 
 /** The real transport: Jira REST as the app. Tests pass their own fake instead. */
-const defaultRequest = (path, init) => api.asApp().requestJira(path, init);
+const defaultRequest = (path, init) => asApp().requestJira(path, init);
 
 /** Call Jira and throw a readable error (with `.status`) on a non-2xx response. */
 async function callJira(request, method, path, body) {
