@@ -33,7 +33,9 @@ render empty states (see `src/frontend/shared/normalize.js`). All money is DECIM
 | `createPurchaseOrder` | `{requestNo, confirm:true}` | - |
 | `recordReceipt` | `{requestNo, lineNo, quantity}` | - |
 | `acceptVariance` | `{requestNo, comment}` (comment required in the UI) | - |
-| `cancelRequest` | `{requestNo, confirm:true}` | - |
+| `cancelRequest` | `{requestNo, confirm:true, reason?}` (reason required for APPROVED/ORDERED) | - |
+| `reassignStep` | `{requestNo, approverAccountId, reason, stepNo?}` | `{requestNo, stepNo, role, approverAccountId, previousApproverAccountId}` |
+| `exportAuditCsv` | `{afterSeq?}` | `{filename, rows, truncated, nextAfterSeq, csv}` |
 | `selectQuote` | `{requestNo, quoteId, confirm:true}` | - |
 | `addQuote` | `{requestNo, vendor, total, deliveryDays, validUntil?, terms?, rawText?}` | - |
 | `compareQuotes` | `{requestNo}` | `{ranked:[{rank, vendor, total, deliveryDays, warnings:[{message}\|string]}], rationale}` |
@@ -64,9 +66,10 @@ The panel does not yet expose add/remove line buttons (only edit of existing lin
 
 ## 5. Gaps / follow-ups
 - Spec 9.1 lists "Close" under RECEIVED; the contract has no close method (the state machine closes automatically on a passing match), so the UI renders only **Accept variance**.
-- Cost center budget is one amount per period, not per-period overrides. If per-period budgets are needed, extend the cost-center payload.
-- The manifest must point `jira:issuePanel`, `jira:globalPage`, `jira:adminPage` `resource.path` at `src/frontend/panel/index.jsx`, `src/frontend/page/index.jsx`, `src/frontend/admin/index.jsx`
-  and give them a `resolver`. Chart components (`StackBarChart`) require a recent `@forge/react`.
+- Budgets are per period: `saveSettings` step `costCenters` takes `budget` (current period, or `{period, amount}`) and/or
+  `budgets:[{period, amount}]`; `getSettings` returns `budgets` history (see section 6). (Resolved.)
+- Manifest: resolved. `jira:issuePanel`, `jira:globalPage` and `jira:adminPage` point at the `panel-ui`, `page-ui` and `admin-ui`
+  resources built from `src/frontend/*/index.jsx`, each with a resolver. Chart components (`StackBarChart`) require a recent `@forge/react`.
 - The panel is hidden by label only if the manifest uses a `displayConditions` / JQL-style condition; otherwise it renders the "Not a BuyDesk request" empty state.
 
 ## 6. Service changes from the review (service layer, Dec 2026)
@@ -86,16 +89,24 @@ Shapes the UI/actions can now rely on (all additive unless marked **changed**):
 - **changed** `getBudgetStatus` -> FORBIDDEN for cost centers the caller does not own / belong to (by Jira group) / is finance for,
   unless Procurement, global Finance or admin. Adds `hasBudget`, optional `carriedForwardFrom` ('2026-Q4') and
   `warning:{rule:'BUDGET_NOT_SET'|'BUDGET_CARRIED_FORWARD', message}`. With no budget at all `budget`/`remaining` are `null`
-  and nothing counts as over budget.
+  and (**changed**, final review) every request counts as over budget: Finance step + override note required.
 - **changed** `getDashboard`: non-privileged callers only see their own cost centers in `costCenters` and counts of requests they
   can read in `byState`. Each cost center row has `hasBudget` and optional `carriedForwardFrom`.
 - `checkPolicy.budget` is `null` when the caller may not see that cost center's figures (the `overBudget` flag is still returned).
-- `exportAuditCsv {afterSeq?}` -> adds `truncated` and `nextAfterSeq` (20,000 rows per export; call again with `afterSeq` to continue).
+- **changed** `exportAuditCsv {afterSeq?}` -> `{filename, rows, truncated, nextAfterSeq, csv}`: at most 2,000 rows and about 4 MB per
+  call. `nextAfterSeq` is always present (seq of the last row, or the `afterSeq` sent when nothing was left); call again with
+  `afterSeq: nextAfterSeq` while `truncated` is true.
   Global Finance and admins only (a cost center finance account gets FORBIDDEN).
 - `compareQuotes` now counts toward the 30-per-10-minutes rate limit (it spends LLM quota).
 - Admin `saveSettings` step `costCenters`: each cost center may carry `budget` (current period) and/or
   `budgets:[{period:'2027-Q1'|'2027-01', amount}]` (must match the period type). The list is complete: a cost center missing from it is
   removed if no request uses it, otherwise VALIDATION names it. Owner/finance ids must be Atlassian account ids.
+  **changed** every cost center needs at least one budget (sent, or already stored), otherwise VALIDATION names it
+  ("OPS has no budget"). Removal deactivates the cost center (hidden from settings and pickers, group mapping dropped);
+  saving the same code again reactivates it.
   `saved` is now `{codes, removed}`. Step `roles` accepts `rawTextRetentionMonths` (1-120, default 12).
 - `getSettings.settings.costCenters[]` adds `budgets:[{period, amount}]` (last 12) and `budgetCarriedForwardFrom`.
-- Jobs: `sendApprovalReminders()` returns `{reminded, rawTextPurged}`; `repairJiraSync()` adds `repaired:[{requestNo, action}]`.
+- Jobs: `sendApprovalReminders()` returns `{reminded, rawTextPurged}`; `repairJiraSync()` adds `repaired:[{requestNo, action}]`
+  (actions: `opened-next-step`, `completed-decision`, `restarted-chain`, `added-finance-step`, `retired-old-round`, `settled-receipts`).
+- `reassignStep`: FORBIDDEN when the caller is the request's requester or names themselves as the new approver.
+- `listMyApprovals` and the dashboard's `waitingLong` only list open steps of a request's CURRENT approval round.

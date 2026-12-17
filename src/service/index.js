@@ -2,7 +2,7 @@
  * BuyDesk service layer: `createServices({ db, jira, llm, clock })`.
  *
  * Every method has the signature `(ctx, input) -> Promise<envelope>` where
- *   ctx   = { accountId, source: 'rovo'|'mcp'|'panel'|'system', clientLabel? }
+ *   ctx   = { accountId, source: 'rovo'|'mcp'|'panel', clientLabel? }  ('system' is reserved for jobs called without a ctx)
  *   input = the method's plain-object input (decimal money, YYYY-MM-DD dates)
  * and the envelope is { ok:true, data } or { ok:false, error:{code, message} }.
  * Expected failures never throw (docs/ARCHITECTURE.md); a thrown error means
