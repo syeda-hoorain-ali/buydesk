@@ -156,7 +156,8 @@ export const ACTIONS = [
 export const MCP_ACTIONS = ACTIONS.filter((a) => a.mcp).map((a) => ({
   ...a,
   key: `${a.key}-mcp`,
-  method: `${a.method}Mcp`,
+  method: `${a.method}Mcp`, // the exported handler / manifest function name
+  serviceMethod: a.method, // the service method that does the work
   name: `${a.name} (MCP)`,
 }));
 

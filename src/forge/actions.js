@@ -15,6 +15,18 @@
  */
 import { ACTIONS, MCP_ACTIONS } from './actionCatalog.js';
 
+/**
+ * Where services come from. Loaded lazily so unit tests can import this file
+ * without the Forge runtime, and replaceable in tests via setServicesLoader.
+ */
+let loadServices = async () => {
+  const { getServices } = await import('./runtime.js');
+  return getServices();
+};
+export function setServicesLoader(fn) {
+  loadServices = fn;
+}
+
 /** The caller's account id, from the trusted platform context only. */
 export function callerFromContext(context) {
   const id = context?.principal?.accountId;
@@ -47,10 +59,9 @@ export function makeHandler(entry, source) {
     delete input.clientLabel;
     const ctx = { accountId, source, clientLabel };
     try {
-      // Loaded lazily so unit tests can import this file without the Forge runtime.
-      const { getServices } = await import('./runtime.js');
-      const services = await getServices();
-      const result = await services[entry.method](ctx, input);
+      const services = await loadServices();
+      // MCP twins have their own handler name but share the service method.
+      const result = await services[entry.serviceMethod ?? entry.method](ctx, input);
       return result.ok ? { ok: true, data: result.data, error: null } : { ok: false, data: null, error: result.error };
     } catch (err) {
       // Unexpected failure: log the detail, show the agent a safe message.
