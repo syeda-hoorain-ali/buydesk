@@ -28,7 +28,6 @@ import ForgeReconciler, {
   Select,
   Stack,
   Text,
-  Textfield,
   TextArea,
   useProductContext,
 } from '@forge/react';
@@ -38,15 +37,18 @@ import { ACTION_META, availableActions, canCompare, deriveViewer } from '../shar
 import { buildActionCall, cancelNeedsReason, validateQuote, validateReceipt } from '../shared/actions.js';
 import {
   commentRequired,
+  dateOrEmpty,
   describeAction,
   formatDate,
   formatMoney,
   parseAmount,
   roleLabel,
   stepStatusText,
+  submitChecks,
 } from '../shared/format.js';
 import {
   ConfirmModal,
+  DemoModeBanner,
   ErrorBanner,
   Field,
   Loading,
@@ -54,6 +56,7 @@ import {
   Section,
   SourceBadge,
   StateLozenge,
+  TextInput,
 } from '../shared/components.jsx';
 
 /** Build a DynamicTable head from a list of column titles. */
@@ -271,17 +274,12 @@ const FormModal = ({ title, busy, error, onCancel, onSave, saveLabel, saveDisabl
   </ModalTransition>
 );
 
-/** A labelled single-line input with an inline validation message. */
-const TextField = ({ label, value, onChange, error, placeholder, isRequired }) => (
-  <Stack space="space.050">
-    <Text weight="bold">
-      {label}
-      {isRequired ? ' *' : ''}
-    </Text>
-    <Textfield value={value} placeholder={placeholder} isInvalid={Boolean(error)} onChange={(e) => onChange(e.target.value)} />
-    {error ? <Text color="color.text.danger">✖ {error}</Text> : null}
-  </Stack>
-);
+/**
+ * A labelled single-line input with an inline validation message. It is the
+ * shared UNCONTROLLED TextInput (defaultValue + onChange), so fast typing never
+ * loses or doubles keystrokes; see components.jsx for why.
+ */
+const TextField = (props) => <TextInput {...props} />;
 
 /** Add-quote form (spec 9.1): vendor, total, delivery days, terms, optional pasted text. */
 const AddQuoteDialog = ({ requestNo, onDone, onCancel }) => {
@@ -312,17 +310,18 @@ const AddQuoteDialog = ({ requestNo, onDone, onCancel }) => {
 
   return (
     <FormModal title={`Add quote to ${requestNo}`} busy={busy} error={error} onCancel={onCancel} onSave={save} saveLabel="Add quote">
-      <TextField label="Vendor" isRequired value={f.vendor} onChange={set('vendor')} error={errors.vendor} />
-      <TextField label="Total quoted" isRequired value={f.total} onChange={set('total')} error={errors.total} placeholder="e.g. 6250.00" />
-      <TextField label="Delivery days" isRequired value={f.deliveryDays} onChange={set('deliveryDays')} error={errors.deliveryDays} />
+      <TextField label="Vendor" isRequired defaultValue={f.vendor} onChange={set('vendor')} error={errors.vendor} />
+      <TextField label="Total quoted" isRequired defaultValue={f.total} onChange={set('total')} error={errors.total} placeholder="e.g. 6250.00" />
+      <TextField label="Delivery days" isRequired defaultValue={f.deliveryDays} onChange={set('deliveryDays')} error={errors.deliveryDays} />
       <Stack space="space.050">
         <Text weight="bold">Valid until (optional)</Text>
-        <DatePicker value={f.validUntil} onChange={set('validUntil')} />
+        {/* Uncontrolled: no value prop, so an empty picker really is empty. */}
+        <DatePicker placeholder="No date" onChange={(v) => set('validUntil')(dateOrEmpty(v))} />
       </Stack>
-      <TextField label="Terms (optional)" value={f.terms} onChange={set('terms')} />
+      <TextField label="Terms (optional)" defaultValue={f.terms} onChange={set('terms')} />
       <Stack space="space.050">
         <Text weight="bold">Pasted quote text (optional)</Text>
-        <TextArea value={f.rawText} onChange={(e) => set('rawText')(e.target.value)} />
+        <TextArea defaultValue="" onChange={(e) => set('rawText')(e && e.target ? e.target.value : '')} />
       </Stack>
     </FormModal>
   );
@@ -383,14 +382,14 @@ const EditDialog = ({ status, onDone, onCancel }) => {
         </SectionMessage>
       ) : null}
       {formError ? <Text color="color.text.danger">✖ {formError}</Text> : null}
-      <TextField label="Title" value={f.title} onChange={(v) => setF((p) => ({ ...p, title: v }))} />
+      <TextField label="Title" defaultValue={f.title} onChange={(v) => setF((p) => ({ ...p, title: v }))} />
       <Stack space="space.050">
         <Text weight="bold">Need-by date</Text>
-        <DatePicker value={f.needBy} onChange={(v) => setF((p) => ({ ...p, needBy: v }))} />
+        <DatePicker defaultValue={request.needBy || undefined} onChange={(v) => setF((p) => ({ ...p, needBy: dateOrEmpty(v) }))} />
       </Stack>
       <Stack space="space.050">
         <Text weight="bold">Justification</Text>
-        <TextArea value={f.justification} onChange={(e) => setF((p) => ({ ...p, justification: e.target.value }))} />
+        <TextArea defaultValue={request.justification || ''} onChange={(e) => setF((p) => ({ ...p, justification: e && e.target ? e.target.value : '' }))} />
       </Stack>
       <Heading size="small" as="h3">
         Lines
@@ -399,9 +398,9 @@ const EditDialog = ({ status, onDone, onCancel }) => {
         <Stack key={`edit-line-${r.lineNo}`} space="space.050">
           <Text weight="bold">{r.description}</Text>
           <Inline space="space.100" shouldWrap>
-            <TextField label="Quantity" value={r.quantity} onChange={setRow(i, 'quantity')} />
-            <TextField label="Unit price" value={r.unitPrice} onChange={setRow(i, 'unitPrice')} />
-            <TextField label="Vendor" value={r.vendor} onChange={setRow(i, 'vendor')} />
+            <TextField label="Quantity" defaultValue={r.quantity} onChange={setRow(i, 'quantity')} />
+            <TextField label="Unit price" defaultValue={r.unitPrice} onChange={setRow(i, 'unitPrice')} />
+            <TextField label="Vendor" defaultValue={r.vendor} onChange={setRow(i, 'vendor')} />
           </Inline>
         </Stack>
       ))}
@@ -453,7 +452,7 @@ const ReceiptDialog = ({ status, onDone, onCancel }) => {
               onChange={(opt) => setLine(open.find((l) => l.lineNo === opt.value))}
             />
           </Stack>
-          <TextField label="Quantity received" isRequired value={qty} onChange={setQty} error={msg} />
+          <TextField label="Quantity received" isRequired defaultValue={qty} onChange={setQty} error={msg} />
         </>
       )}
     </FormModal>
@@ -600,9 +599,13 @@ const App = () => {
     let commentLabel = null;
     if (cancelReason) commentLabel = 'Reason for cancelling';
     else if (needsComment) commentLabel = action === 'approve' && status.budget.overBudget ? 'Override note' : 'Comment';
+    // Submit and resubmit show the unmet policy rules (blocking) and warnings
+    // BEFORE the person confirms; Confirm stays disabled while anything blocks.
+    const isSubmit = action === 'submit' || action === 'resubmit';
     confirmDialog = (
       <ConfirmModal
         summary={summary}
+        checks={isSubmit ? submitChecks(status) : null}
         commentLabel={commentLabel}
         commentRequired={action === 'accept_variance' || cancelReason ? true : commentRequired(action, status.budget.overBudget)}
         busy={busy}
@@ -648,6 +651,7 @@ const App = () => {
 
   return (
     <Stack space="space.200">
+      {status.demoMode ? <DemoModeBanner /> : null}
       {/* ---------- Header ---------- */}
       <Inline space="space.200" shouldWrap alignBlock="center">
         <Heading size="medium" as="h2">

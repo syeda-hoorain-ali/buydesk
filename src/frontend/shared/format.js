@@ -314,3 +314,46 @@ export function personOf(row, prefix) {
   const accountId = clean(obj.accountId) || clean(row[`${prefix}AccountId`]) || (typeof nested === 'string' ? clean(nested) : null);
   return { name, accountId };
 }
+
+/**
+ * Keep only a real calendar date (YYYY-MM-DD) from a DatePicker, anything
+ * else (empty, null, a half-typed or invalid value) becomes '' = "no date".
+ * Used for the From/To filters so an empty filter is really empty.
+ *
+ * @param {any} value what the DatePicker reported
+ * @returns {string}
+ */
+export function dateOrEmpty(value) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return '';
+  return Number.isNaN(Date.parse(`${text}T00:00:00Z`)) ? '' : text;
+}
+
+/**
+ * The individual reasons inside a service error, if it carries any. A refused
+ * submit answers VALIDATION with details.violations [{rule, message}], and the
+ * dialog lists every one so the person knows exactly what to fix.
+ *
+ * @param {{details?:{violations?:{message?:string}[]}}|null|undefined} err
+ * @returns {string[]}
+ */
+export function errorReasons(err) {
+  const list = err && err.details && Array.isArray(err.details.violations) ? err.details.violations : [];
+  return list.map((v) => (v && typeof v.message === 'string' ? v.message : String(v))).filter(Boolean);
+}
+
+/**
+ * What the Submit dialog must show BEFORE the person confirms: blocking
+ * policy violations (Confirm stays disabled while there are any) and warnings.
+ * For drafts the server re-evaluates the policy on every load, so these are
+ * current; the server still re-checks on submit.
+ *
+ * @param {{policy?:{unmet?:{message:string}[], warnings?:{message:string}[]}}} status normalised getRequestStatus data
+ * @returns {{blockers:string[], warnings:string[], blocked:boolean}}
+ */
+export function submitChecks(status) {
+  const policy = (status && status.policy) || {};
+  const blockers = (policy.unmet || []).map((u) => u.message || String(u));
+  const warnings = (policy.warnings || []).map((w) => w.message || String(w));
+  return { blockers, warnings, blocked: blockers.length > 0 };
+}

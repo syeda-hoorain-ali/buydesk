@@ -32,6 +32,8 @@ export function normalizeStatus(data) {
     activity: (d.activity || []).slice(0, 10),
     currency: d.currency || request.currency || 'USD',
     viewer: d.viewer || null,
+    // True while an admin has demo mode on (segregation-of-duties checks relaxed).
+    demoMode: d.demoMode === true,
   };
 }
 

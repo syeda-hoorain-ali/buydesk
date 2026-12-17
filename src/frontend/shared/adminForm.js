@@ -189,3 +189,32 @@ export function buildSeedPayload(picked) {
   });
   return { accounts };
 }
+
+/**
+ * Label of the budget period that contains `date`, in the install's period
+ * type: '2026-Q4' (quarter) or '2026-12' (month). Mirrors periodFor in the
+ * domain layer; the admin page prefers the `period` getSettings returns and
+ * only falls back to this (for example before settings have loaded).
+ *
+ * @param {'quarter'|'month'} periodType
+ * @param {Date} [date] defaults to now (UTC calendar)
+ * @returns {string}
+ */
+export function currentPeriodLabel(periodType, date = new Date()) {
+  const year = date.getUTCFullYear();
+  const month = date.getUTCMonth() + 1;
+  if (periodType === 'month') return `${year}-${String(month).padStart(2, '0')}`;
+  return `${year}-Q${Math.floor((month - 1) / 3) + 1}`;
+}
+
+/**
+ * The text a demo-mode toggle shows, and the warning banners use. One place,
+ * so the wording stays the same on the admin page and the issue panel.
+ */
+export const DEMO_MODE_LABEL =
+  'Demo mode: lets one person play every role (requester, approver, finance, procurement). For testing and demos only; turns off segregation-of-duties checks';
+
+/** Payload for saveSettings that switches demo mode. */
+export function buildDemoModePayload(enabled) {
+  return { step: 'demoMode', payload: { enabled: enabled === true } };
+}

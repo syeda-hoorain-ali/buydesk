@@ -20,9 +20,10 @@ import {
   Stack,
   Text,
   TextArea,
+  Textfield,
   User,
 } from '@forge/react';
-import { describeError, formatMoney, personOf, sourceMeta, stateMeta } from './format.js';
+import { describeError, errorReasons, formatMoney, personOf, sourceMeta, stateMeta } from './format.js';
 
 /** Request state as a Lozenge. The glyph keeps it readable without colour. */
 export const StateLozenge = ({ state }) => {
@@ -80,10 +81,15 @@ export const ErrorBanner = ({ error, onRetry }) => {
       </SectionMessage>
     );
   }
+  // A refused submit lists each policy reason in details.violations: show them one per line.
+  const reasons = errorReasons(error);
   return (
-    <SectionMessage appearance="error" title="✖ Something went wrong">
+    <SectionMessage appearance="error" title={e.code === 'VALIDATION' ? '✖ This cannot be done yet' : '✖ Something went wrong'}>
       <Stack space="space.100">
         <Text>{e.text}</Text>
+        {reasons.map((r) => (
+          <Text key={r}>⛔ {r}</Text>
+        ))}
         {onRetry ? <Button onClick={onRetry}>Retry</Button> : null}
       </Stack>
     </SectionMessage>
@@ -115,6 +121,62 @@ export const IssueLink = ({ issueKey, children }) =>
   issueKey ? <Link href={`/browse/${issueKey}`}>{children || issueKey}</Link> : <Text>{children || '-'}</Text>;
 
 /**
+ * A labelled text input that is UNCONTROLLED: the UI Kit Textfield/TextArea
+ * gets `defaultValue` once and keeps its own text, and every keystroke is
+ * reported through onChange(value).
+ *
+ * Why: UI Kit renders in a separate frame from our code. A controlled input
+ * (`value={state}`) sends each keystroke to our code and the new value back
+ * again; when the person types faster than that round trip, older values
+ * overwrite newer ones and keystrokes are lost or doubled ('PROC' became 'C',
+ * 'Task' became 'Taskk' in a live test). Never pass the typed value back in.
+ *
+ * `defaultValue` is captured on the first render only, so a parent that keeps
+ * the typed text in its own state can re-render freely. To reset the input
+ * (e.g. a Clear button) give it a new React `key`.
+ *
+ * Props: label, defaultValue, onChange(value), error, help, placeholder,
+ * isRequired, multiline (TextArea instead of Textfield), name.
+ */
+export const TextInput = ({ label, defaultValue, onChange, error, help, placeholder, isRequired, multiline, name }) => {
+  // useState with an initial value only: later prop changes are ignored on purpose.
+  const [initial] = useState(defaultValue === undefined || defaultValue === null ? '' : String(defaultValue));
+  const report = (e) => onChange(e && e.target ? e.target.value : '');
+  return (
+    <Stack space="space.050">
+      {label ? (
+        <Text weight="bold">
+          {label}
+          {isRequired ? ' *' : ''}
+        </Text>
+      ) : null}
+      {multiline ? (
+        <TextArea name={name} defaultValue={initial} placeholder={placeholder} isInvalid={Boolean(error)} onChange={report} />
+      ) : (
+        <Textfield name={name} defaultValue={initial} placeholder={placeholder} isInvalid={Boolean(error)} onChange={report} />
+      )}
+      {help ? (
+        <Text size="small" color="color.text.subtle">
+          {help}
+        </Text>
+      ) : null}
+      {error ? <Text color="color.text.danger">✖ {error}</Text> : null}
+    </Stack>
+  );
+};
+
+/** Warning banner shown on the panel and the admin page while demo mode is on. */
+export const DemoModeBanner = () => (
+  <SectionMessage appearance="warning" title="⚠ Demo mode is on">
+    <Text>
+      One person may play every role (requester, approver, Finance, Procurement), so segregation-of-duties checks are off.
+      Every decision that relies on this is marked demo_mode in the audit trail. For testing and demos only: a Jira admin
+      can turn it off in BuyDesk settings, Roles step.
+    </Text>
+  </SectionMessage>
+);
+
+/**
  * Confirmation dialog used for Submit, Approve, Reject, etc. It restates the
  * request number, total and effect BEFORE the call is sent (spec 9.1), and
  * enforces a required comment where the rules need one.
@@ -123,13 +185,21 @@ export const IssueLink = ({ issueKey, children }) =>
  *  - summary: {title, lines[], confirmLabel} from describeAction()
  *  - commentLabel: when set, a comment box is shown
  *  - commentRequired: boolean, disables confirm until a comment is typed
+ *  - checks: optional {blockers[], warnings[]} shown BEFORE confirming; while
+ *    there are blockers the confirm button stays disabled (e.g. Submit with an
+ *    unmet policy rule)
  *  - children: optional extra controls (e.g. a quote picker)
- *  - busy / error: owned by the parent so it can run the call
+ *  - busy / error: owned by the parent so it can run the call; an error is
+ *    shown inside the dialog, which stays open
  *  - onConfirm(comment) and onCancel()
  */
-export const ConfirmModal = ({ summary, commentLabel, commentRequired, busy, error, onConfirm, onCancel, danger, children }) => {
+export const ConfirmModal = ({ summary, commentLabel, commentRequired, busy, error, onConfirm, onCancel, danger, checks, children }) => {
+  // The comment box is uncontrolled (see TextInput); we only read what is typed.
   const [comment, setComment] = useState('');
   const missing = commentRequired && comment.trim() === '';
+  const blockers = (checks && checks.blockers) || [];
+  const warnings = (checks && checks.warnings) || [];
+  const blocked = blockers.length > 0;
   return (
     <ModalTransition>
       <Modal onClose={busy ? undefined : onCancel} width="medium">
@@ -141,6 +211,24 @@ export const ConfirmModal = ({ summary, commentLabel, commentRequired, busy, err
             {summary.lines.map((line) => (
               <Text key={line}>{line}</Text>
             ))}
+            {blocked ? (
+              <SectionMessage appearance="error" title="⛔ Fix these before you can continue">
+                <Stack space="space.050">
+                  {blockers.map((b) => (
+                    <Text key={b}>⛔ {b}</Text>
+                  ))}
+                </Stack>
+              </SectionMessage>
+            ) : null}
+            {warnings.length ? (
+              <SectionMessage appearance="warning" title="⚠ Please check">
+                <Stack space="space.050">
+                  {warnings.map((w) => (
+                    <Text key={w}>⚠ {w}</Text>
+                  ))}
+                </Stack>
+              </SectionMessage>
+            ) : null}
             {children}
             {commentLabel ? (
               <Stack space="space.050">
@@ -150,9 +238,9 @@ export const ConfirmModal = ({ summary, commentLabel, commentRequired, busy, err
                 </Text>
                 <TextArea
                   name="decision-comment"
-                  value={comment}
+                  defaultValue=""
                   isInvalid={missing}
-                  onChange={(e) => setComment(e.target.value)}
+                  onChange={(e) => setComment(e && e.target ? e.target.value : '')}
                 />
                 {missing ? <Text color="color.text.danger">✖ A comment is required for this action.</Text> : null}
               </Stack>
@@ -167,7 +255,7 @@ export const ConfirmModal = ({ summary, commentLabel, commentRequired, busy, err
             </Button>
             <Button
               appearance={danger ? 'danger' : 'primary'}
-              isDisabled={busy || missing}
+              isDisabled={busy || missing || blocked}
               onClick={() => onConfirm(comment.trim())}
             >
               {busy ? 'Working…' : summary.confirmLabel}

@@ -31,6 +31,7 @@ import {
   buildFilters,
   chartRows,
   commentRequired,
+  dateOrEmpty,
   describeAction,
   formatDate,
   formatMoney,
@@ -173,11 +174,14 @@ const RequestsTab = () => {
         </Stack>
         <Stack space="space.050">
           <Text weight="bold">From</Text>
-          <DatePicker value={form.from} onChange={set('from')} />
+          {/* Uncontrolled and empty by default: passing value='' made the picker
+              show a bogus date (2/18/1993). `key` remounts it on Clear, and
+              dateOrEmpty keeps only a real YYYY-MM-DD. */}
+          <DatePicker key={`from-${resetCount}`} placeholder="Any date" onChange={(v) => set('from')(dateOrEmpty(v))} />
         </Stack>
         <Stack space="space.050">
           <Text weight="bold">To</Text>
-          <DatePicker value={form.to} onChange={set('to')} />
+          <DatePicker key={`to-${resetCount}`} placeholder="Any date" onChange={(v) => set('to')(dateOrEmpty(v))} />
         </Stack>
         <Button appearance="primary" onClick={() => setApplied(buildFilters(form))}>
           Apply filters
