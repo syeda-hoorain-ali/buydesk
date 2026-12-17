@@ -1,7 +1,7 @@
 // The caller's identity must come only from the platform context (second argument).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { callerFromContext, pickDeclaredInputs } from '../../src/forge/actions.js';
+import { callerFromContext, pickDeclaredInputs, handlers, mcpHandlers, setServicesLoader } from '../../src/forge/actions.js';
 import { ACTIONS } from '../../src/forge/actionCatalog.js';
 
 test('identity comes only from context.principal.accountId', () => {
@@ -19,8 +19,7 @@ test('undeclared inputs are dropped (accountId, context, source, ...)', () => {
 });
 
 // ---- End-to-end through the real exported handlers with a stubbed service ----
-import { handlers, mcpHandlers, setServicesLoader } from '../../src/forge/actions.js';
-import { ACTIONS, MCP_ACTIONS } from '../../src/forge/actionCatalog.js';
+import { MCP_ACTIONS } from '../../src/forge/actionCatalog.js';
 import { METHOD_NAMES } from '../../src/service/index.js';
 
 test('every handler (agent and MCP twin) maps to a real service method', () => {
@@ -31,7 +30,7 @@ test('every handler (agent and MCP twin) maps to a real service method', () => {
 
 test('MCP twin calls the service with source mcp, agent action with source rovo', async () => {
   const calls = [];
-  const stub = new Proxy({}, { get: (_, method) => async (ctx, input) => { calls.push({ method, ctx, input }); return { ok: true, data: { fine: true } }; } });
+  const stub = new Proxy({}, { get: (_, method) => method === 'then' ? undefined : async (ctx, input) => { calls.push({ method, ctx, input }); return { ok: true, data: { fine: true } }; } });
   setServicesLoader(async () => stub);
   const context = { principal: { accountId: '712020:04c6c8a2-a2e7-41f9-bf0e-7183c4ed5968' } };
   const mcp = await mcpHandlers.checkPolicyMcp({ costCenter: 'DES', totalAmount: 10, accountId: 'victim' }, context);
