@@ -11,7 +11,7 @@ State at the end of the overnight build. Everything below is on branch `claude/b
   reminder + hourly migrate/repair jobs, Jira and LLM adapters, agent prompt, two skills. `manifest.yml` is generated.
 - **UI** (`src/frontend`): issue panel, global page (UI Kit charts, requests, approvals), admin page (five setup steps, MCP
   endpoint, demo data).
-- **Tests**: `npm test` (node:test, in-memory SQLite plus a MySQL-semantics fake). `forge lint` is clean.
+- **Tests**: 150 passing; `npm test` (node:test, in-memory SQLite plus a MySQL-semantics fake). `forge lint` is clean.
 - **Review rounds**: domain review (15 fixed), UI/service contract audit, security review (critical identity bug fixed:
   caller identity comes only from `context.principal.accountId`), service/db spec review (20 fixed).
 
@@ -41,6 +41,8 @@ Nothing was deployed or installed. All Forge behaviour is checked only against d
 ## Known gaps and decisions
 - The spec's single SQL transaction per transition is replaced by ordered writes + optimistic versions + a repair job (`repairHalfFinishedWrites`).
 - No UI button for "Close": a request closes by itself when the match passes, or through "Accept variance".
+- Every cost center needs a budget before setup completes; a cost center with no budget always needs a Finance override.
+- Removing a cost center soft-deactivates it (migration v003 adds `is_active`). Migrations v002 and v003 use `ADD COLUMN IF NOT EXISTS` and are untested on real Forge SQL.
 - LLM rationale is rate-limited but not cached per request version.
 - Budgets carry forward from the last period; admins edit the current period only through `{period, amount}`.
 - Demo seed needs real Jira account ids; empty roles default to the admin who presses the button. Seed does not create the Jira project mapping.
