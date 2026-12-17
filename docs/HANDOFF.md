@@ -45,7 +45,6 @@ Nothing was deployed or installed. All Forge behaviour is checked only against d
 - Budgets carry forward from the last period; admins edit the current period only through `{period, amount}`.
 - Demo seed needs real Jira account ids; empty roles default to the admin who presses the button. Seed does not create the Jira project mapping.
 - Requests are created from Rovo/MCP only (spec design); the UI has no "New request" form.
-- Two puns survive in the history. You are welcome.
 
 ## Account and credentials
 - App registered in developer space `test-ap`; app id `302b3ff4-ed28-496d-949f-a8477593d6ea` (in `manifest.yml`).
