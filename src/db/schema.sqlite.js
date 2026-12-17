@@ -24,7 +24,8 @@ export const SQLITE_SCHEMA = [
       name TEXT NOT NULL,
       owner_account_id TEXT NOT NULL,
       finance_account_id TEXT NULL,
-      is_demo INTEGER NOT NULL DEFAULT 0
+      is_demo INTEGER NOT NULL DEFAULT 0,
+      is_active INTEGER NOT NULL DEFAULT 1
     )`,
   },
   {
@@ -200,4 +201,6 @@ export const SQLITE_SCHEMA = [
   // because SQLite has no "ADD COLUMN IF NOT EXISTS" and test databases are always fresh).
   { name: 'v002_uq_lines_client_request_id', sql: 'CREATE UNIQUE INDEX IF NOT EXISTS uq_lines_client_request_id ON request_lines (request_id, client_request_id)' },
   { name: 'v002_ix_requests_status_updated', sql: 'CREATE INDEX IF NOT EXISTS ix_requests_status_updated ON requests (status, updated_at)' },
+  // v003: cost_centers.is_active (soft removal). Like v002 the column is already
+  // in the CREATE above for SQLite; MySQL adds it with ALTER TABLE.
 ];

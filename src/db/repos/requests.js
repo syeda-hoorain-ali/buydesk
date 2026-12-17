@@ -177,6 +177,30 @@ export function createRequestsRepo(db) {
       return rows.map(fromRow);
     },
 
+    /**
+     * One page of requests in `status` not touched since `updatedBefore`,
+     * OLDEST change first (repair job). Keyset paging on (updated_at, id):
+     * pass the last row of the previous page as `after`, so every request is
+     * reached however many healthy ones come before it. Uses the index
+     * ix_requests_status_updated (status, updated_at).
+     * @param {{status:string, updatedBefore:Date|string, after?:{updatedAt:string, id:string}, limit?:number}} f
+     */
+    async listStale(f) {
+      const limit = Math.min(Math.max(Number(f.limit) || 200, 1), 1000);
+      const params = [f.status, toDbTime(f.updatedBefore)];
+      let keyset = '';
+      if (f.after) {
+        const at = toDbTime(f.after.updatedAt);
+        keyset = ' AND (updated_at > ? OR (updated_at = ? AND id > ?))';
+        params.push(at, at, f.after.id);
+      }
+      const rows = await db.query(
+        `SELECT * FROM requests WHERE status = ? AND updated_at < ?${keyset} ORDER BY updated_at, id LIMIT ${limit}`,
+        params,
+      );
+      return rows.map(fromRow);
+    },
+
     /** Number of requests per status (dashboard). */
     async countByStatus() {
       const rows = await db.query('SELECT status, COUNT(*) AS n, SUM(total_minor) AS total FROM requests GROUP BY status', []);

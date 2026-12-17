@@ -223,4 +223,12 @@ export const MYSQL_SCHEMA = [
     sql: 'CREATE UNIQUE INDEX IF NOT EXISTS uq_lines_client_request_id ON request_lines (request_id, client_request_id)',
   },
   { name: 'v002_ix_requests_status_updated', sql: 'CREATE INDEX IF NOT EXISTS ix_requests_status_updated ON requests (status, updated_at)' },
+  // v003: soft removal of cost centers. A cost center removed on the admin
+  // page is DEACTIVATED (is_active = 0) instead of deleted, so a request that
+  // was created at the same moment can never point at a missing row. Existing
+  // rows get the default 1 (active).
+  {
+    name: 'v003_cost_centers_is_active',
+    sql: 'ALTER TABLE cost_centers ADD COLUMN IF NOT EXISTS is_active TINYINT NOT NULL DEFAULT 1',
+  },
 ];

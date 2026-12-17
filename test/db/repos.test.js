@@ -292,3 +292,34 @@ test('compare-and-swap helpers: steps, reminders, issue key; line idempotency ke
   assert.equal(await repos.costCenters.getByCode('OPS'), null);
   assert.equal((await repos.costCenters.listGroups()).length, 0);
 });
+
+test('cost centers: deactivate keeps the row, drops groups, hides it from list(); update reactivates', async () => {
+  const { repos } = setup();
+  await repos.costCenters.insert({ id: 'cc1', code: 'a', name: 'A', ownerAccountId: 'o' });
+  await repos.costCenters.setGroups('cc1', ['g']);
+  await repos.costCenters.deactivate('cc1');
+  assert.deepEqual(await repos.costCenters.list(), []);
+  assert.deepEqual((await repos.costCenters.listAll()).map((c) => [c.code, c.isActive]), [['A', false]]);
+  assert.equal((await repos.costCenters.getById('cc1')).code, 'A');
+  assert.equal((await repos.costCenters.listGroups()).length, 0);
+  await repos.costCenters.update({ id: 'cc1', name: 'A2', ownerAccountId: 'o' });
+  assert.deepEqual((await repos.costCenters.list()).map((c) => [c.name, c.isActive]), [['A2', true]]);
+});
+
+test('requests.listStale pages oldest change first with an (updated_at, id) keyset', async () => {
+  const { repos } = setup();
+  const times = ['2026-01-03T00:00:00.000Z', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', '2026-01-02T00:00:00.000Z', '2026-12-16T09:59:00.000Z'];
+  for (const [i, at] of times.entries()) {
+    await repos.requests.insert(baseRequest({ id: `r${i}`, requestNo: `BD-000${i}`, status: 'PENDING_APPROVAL', createdAt: at, updatedAt: at }));
+  }
+  const before = new Date('2026-12-01T00:00:00.000Z');
+  const seen = [];
+  let after;
+  for (;;) {
+    const page = await repos.requests.listStale({ status: 'PENDING_APPROVAL', updatedBefore: before, after, limit: 2 });
+    seen.push(...page.map((r) => r.id));
+    if (page.length < 2) break;
+    after = { updatedAt: page.at(-1).updatedAt, id: page.at(-1).id };
+  }
+  assert.deepEqual(seen, ['r1', 'r2', 'r3', 'r0']); // r4 is too recent
+});
