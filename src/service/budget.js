@@ -5,7 +5,7 @@
  * load the requests submitted inside the period and let the pure domain
  * function `budgetStatus` add them up.
  */
-import { budgetStatus, periodFor, requestImpact } from '../domain/index.js';
+import { COMMITTED_STATUSES, SPENT_STATUSES, budgetStatus, periodFor, requestImpact } from '../domain/index.js';
 
 /**
  * Budgets are stored per cost center and period. When a period has no row
@@ -68,6 +68,52 @@ export function budgetDateOf(call, request) {
 export async function impactOf(call, request, costCenter, totalMinor = request.totalMinor) {
   const status = await budgetFor(call, costCenter, { date: budgetDateOf(call, request), excludeRequestNo: request.requestNo });
   return { status, impact: impactFor(status, totalMinor) };
+}
+
+/**
+ * Statuses in which a request's value is ALREADY part of the budget figures
+ * (in committed, in spent, or both). For these the panel must not deduct the
+ * request a second time.
+ */
+export const COUNTED_STATUSES = [...new Set([...COMMITTED_STATUSES, ...SPENT_STATUSES])];
+
+/**
+ * Budget figures for the issue panel of ONE request (docs/UI_NEEDS.md).
+ *
+ * The figures (budget, spent, committed, remaining) are always the LIVE
+ * figures of the cost center and period, exactly as the dashboard and
+ * getBudgetStatus compute them: nothing is excluded, nothing is cached and
+ * no snapshot stored on the request is used. The request's own effect
+ * ("remaining after this request") depends on whether it is already counted:
+ *
+ *   - DRAFT / CHANGES_REQUESTED ("pending"): not counted yet, so
+ *     after = remaining - this request's total.
+ *   - PENDING_APPROVAL ... CLOSED ("included"): already in committed or
+ *     spent, so after = remaining (no second deduction); over budget when
+ *     remaining is below zero.
+ *   - REJECTED / CANCELLED ("none"): never counted; no effect is shown.
+ *
+ * Earlier versions excluded the request from the figures (excludeRequestNo)
+ * and then subtracted its total again, which made Spent/Committed differ from
+ * the dashboard as soon as the request was submitted, approved or received.
+ *
+ * @param {object} call
+ * @param {object} request stored request (status, totalMinor, submittedAt)
+ * @param {object} costCenter
+ * @returns {Promise<{status:object, impact:object|null, effect:'pending'|'included'|'none'}>}
+ */
+export async function panelBudget(call, request, costCenter) {
+  const status = await budgetFor(call, costCenter, { date: budgetDateOf(call, request) });
+  if (['DRAFT', 'CHANGES_REQUESTED'].includes(request.status)) {
+    return { status, impact: impactFor(status, request.totalMinor), effect: 'pending' };
+  }
+  if (COUNTED_STATUSES.includes(request.status)) {
+    // No budget configured: still flagged, like impactFor does for new requests.
+    if (!status.hasBudget) return { status, impact: { overBudget: true, amountOverMinor: Math.max(0, request.totalMinor), remainingAfterMinor: null }, effect: 'included' };
+    const remaining = status.remainingMinor;
+    return { status, impact: { overBudget: remaining < 0, amountOverMinor: Math.max(0, -remaining), remainingAfterMinor: remaining }, effect: 'included' };
+  }
+  return { status, impact: null, effect: 'none' };
 }
 
 /** Decimal view of a budget status + impact, as tools and the UI show it. */

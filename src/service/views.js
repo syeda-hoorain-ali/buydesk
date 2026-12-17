@@ -3,7 +3,7 @@
  * the Rovo agent and MCP tools show (shapes agreed in docs/UI_NEEDS.md).
  */
 import { allowedEvents, lineTotal, openStep } from '../domain/index.js';
-import { budgetView, impactOf } from './budget.js';
+import { budgetView, panelBudget } from './budget.js';
 import { isFinanceFor } from './call.js';
 import { evaluateRequest, policyView } from './policyEval.js';
 import { isDemoMode } from './config.js';
@@ -44,8 +44,35 @@ export function summarizeEvent(e) {
  */
 export function activityView(e, names = {}) {
   const actorName = e.actorAccountId === 'system' ? 'BuyDesk' : names[e.actorAccountId] ?? null;
-  return { at: e.at, source: e.source, actor: e.actorAccountId, actorName, clientLabel: e.clientLabel, eventType: e.eventType, summary: summarizeEvent(e) };
+  return {
+    at: e.at, source: e.source, actor: e.actorAccountId, actorName, clientLabel: e.clientLabel, eventType: e.eventType, summary: summarizeEvent(e),
+    // Allowed only because demo mode relaxed segregation of duties (audit payload demo_mode).
+    ...(isDemoEvent(e) ? { demoMode: true } : {}),
+  };
 }
+
+/** True when an audit event is marked demo_mode (a demo-mode-only decision). */
+export function isDemoEvent(e) {
+  return e?.payload?.demo_mode === true;
+}
+
+/**
+ * True when the decision on approval step `s` was only possible in demo mode.
+ * New DECISION events carry the step id; older ones are matched by step
+ * number, role and decider, made after the step opened.
+ */
+export function isDemoStep(s, events) {
+  if (!s.decidedBy) return false;
+  return events.some((e) => {
+    if (e.eventType !== 'DECISION' || !isDemoEvent(e)) return false;
+    const p = e.payload;
+    if (p.stepId) return p.stepId === s.id;
+    return p.stepNo === s.stepNo && p.role === s.role && e.actorAccountId === s.decidedBy && (!s.openedAt || String(e.at) >= String(s.openedAt));
+  });
+}
+
+/** How many audit events the panel's activity list shows. */
+const ACTIVITY_LIMIT = 10;
 
 /**
  * Optional port check (spec 11.6 "Approver leaves or is deactivated"): true
@@ -74,25 +101,31 @@ export async function requestView(call, request) {
     repos.approvalSteps.listByRequest(request.id),
     repos.purchaseOrders.getByRequest(request.id),
     repos.costCenters.getById(request.costCenterId),
-    repos.audit.listByRequest(request.id, 10),
+    // The whole trail (oldest first): decisions mark demo-mode steps; the
+    // activity list shows only the newest ACTIVITY_LIMIT events.
+    repos.audit.listByRequest(request.id, 500),
     call.roles(),
   ]);
+  const recent = events.slice(-ACTIVITY_LIMIT);
   const receipts = po ? await repos.receipts.listByPo(po.id) : [];
   const receivedByLine = (lineId) => receipts.filter((r) => r.lineId === lineId).reduce((s, r) => s + r.quantity, 0);
 
   // Drafts are re-evaluated live so budget and need-by warnings are current;
-  // submitted requests show the snapshot stored at the last evaluation.
-  // A live evaluation already computes the budget figures for the same period
-  // (submit date, this request excluded), so reuse them instead of reading the
-  // budget a second time.
+  // submitted requests show the policy snapshot stored at the last evaluation.
+  // The BUDGET figures, however, are always live (see panelBudget): a draft is
+  // not counted yet, so the live evaluation's figures (which leave the draft
+  // out) already equal the dashboard's and are reused; every other status
+  // reads the cost center's live figures WITH this request included.
   let snapshot = request.policySnapshot;
   let budgetStatus;
   let impact;
+  let budgetEffect = 'none';
   if (EDITABLE.includes(request.status) && costCenter) {
     const evaluation = await evaluateRequest(call, { request, lines, quoteCount: quotes.length, costCenter });
     ({ snapshot, status: budgetStatus, impact } = evaluation);
+    budgetEffect = 'pending';
   } else if (costCenter) {
-    ({ status: budgetStatus, impact } = await impactOf(call, request, costCenter));
+    ({ status: budgetStatus, impact, effect: budgetEffect } = await panelBudget(call, request, costCenter));
   }
   const live = currentRound(steps);
   // Only a pending request has a step anyone can act on.
@@ -112,7 +145,7 @@ export async function requestView(call, request) {
   // Name look-up and the "approver unavailable" check are independent Jira calls: run them together.
   const [names, unavailable] = await Promise.all([
     call.userNames([
-      request.requesterAccountId, ...steps.map((s) => s.approverId), ...steps.map((s) => s.decidedBy), ...events.map((e) => e.actorAccountId),
+      request.requesterAccountId, ...steps.map((s) => s.approverId), ...steps.map((s) => s.decidedBy), ...recent.map((e) => e.actorAccountId),
     ]),
     open ? isUnavailable(call, open.approverId) : false,
   ]);
@@ -156,7 +189,10 @@ export async function requestView(call, request) {
       })),
       purchaseOrder: po ? { poNo: po.poNo, vendor: po.vendor, total: call.dec(po.totalMinor), terms: po.terms, issuedAt: po.issuedAt, issuedBy: po.issuedBy } : null,
     },
-    budget: budgetStatus ? budgetView(call, budgetStatus, impact) : null,
+    // `effect` says how this request relates to the figures: 'pending' (not
+    // counted yet, `after` deducts it), 'included' (already in spent or
+    // committed, `after` equals `remaining`) or 'none' (rejected/cancelled).
+    budget: budgetStatus ? { ...budgetView(call, budgetStatus, impact ?? undefined), effect: budgetEffect } : null,
     policy: policyForPanel(call, snapshot, live),
     approvals: steps.map((s, i) => ({
       step: i + 1,
@@ -173,9 +209,11 @@ export async function requestView(call, request) {
       approverName: names[s.approverId] ?? null,
       decidedBy: s.decidedBy,
       ...(open && s.id === open.id && unavailable ? { approverUnavailable: true } : {}),
+      // Decided only because demo mode relaxed segregation of duties.
+      ...(isDemoStep(s, events) ? { demoMode: true } : {}),
     })),
     match: matchView(call, request, po, lines, receipts),
-    activity: [...events].reverse().map((e) => activityView(e, names)),
+    activity: [...recent].reverse().map((e) => activityView(e, names)),
     viewer,
     allowedEvents: allowedEvents(request.status),
   };

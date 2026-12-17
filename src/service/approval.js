@@ -298,7 +298,8 @@ export async function decideRequest(call, input) {
     eventType: 'DECISION',
     writeCall: true,
     payload: {
-      decision, role: step.role, stepNo: step.stepNo, comment, overBudget: impact.overBudget, amountOver: call.dec(impact.amountOverMinor), from: request.status, to: status,
+      // stepId/round tie the decision to its approval step (the panel marks demo-mode steps).
+      decision, role: step.role, stepNo: step.stepNo, stepId: step.id, round: step.roundNo, comment, overBudget: impact.overBudget, amountOver: call.dec(impact.amountOverMinor), from: request.status, to: status,
       // Allowed only because demo mode relaxed segregation of duties: mark it in the trail.
       ...(viaDemo ? { demo_mode: true } : {}),
     },
