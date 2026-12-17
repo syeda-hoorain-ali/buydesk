@@ -65,8 +65,9 @@ export function makeHandler(entry, source) {
       return result.ok ? { ok: true, data: result.data, error: null } : { ok: false, data: null, error: result.error };
     } catch (err) {
       // Unexpected failure: log the detail, show the agent a safe message.
-      console.error(`Action ${entry.key} failed`, err);
-      return { ok: false, data: null, error: { code: 'INTERNAL', message: 'Something went wrong. Please try again.' } };
+      if (err?.code !== 'MIGRATING') console.error(`Action ${entry.key} failed`, err);
+      const { describeFailure } = await import('./runtime.js');
+      return { ok: false, data: null, error: describeFailure(err) };
     }
   };
 }

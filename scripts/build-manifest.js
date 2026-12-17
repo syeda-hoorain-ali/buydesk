@@ -108,9 +108,9 @@ ${actionYaml}
     - key: remind-daily
       function: remind-fn
       interval: day
-    - key: migrate-hourly
+    - key: migrate-frequent
       function: migrate-fn
-      interval: hour
+      interval: fiveMinute
     - key: repair-hourly
       function: repair-fn
       interval: hour

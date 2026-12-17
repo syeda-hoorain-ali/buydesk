@@ -24,25 +24,70 @@ export async function runMigrations(runner = migrationRunner) {
   return runner.run();
 }
 
+/** Raised when the schema is not ready yet but progress is being made. */
+export class MigrationPendingError extends Error {
+  constructor(message = 'BuyDesk is preparing its database. This can take a few minutes; please reload shortly.') {
+    super(message);
+    this.name = 'MigrationPendingError';
+    this.code = 'MIGRATING';
+  }
+}
+
+/** Is this the Forge SQL "too many schema changes right now" error (HTTP 429)? */
+export function isRateLimit(err) {
+  const text = `${err?.code ?? ''} ${err?.cause?.code ?? ''} ${err?.cause?.responseDetails?.status ?? ''}`;
+  return /RATE_LIMIT|429/.test(text);
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 // Remember success for the life of this warm function instance so only the
 // first call after a cold start pays for the check.
 let migrated = null;
+// After a rate-limit failure, do not hammer the database: fail fast for a while.
+let backoffUntil = 0;
 
 /**
- * Make sure all tables exist. Concurrent callers share one in-flight promise;
- * a failure is forgotten so the next call retries.
+ * Make sure all tables exist.
+ *
+ * Forge limits how many schema changes (DDL) one installation may run per
+ * minute, and the runner remembers what it finished. So a rate-limit error is
+ * not a failure: we wait a little and continue, and if time runs out we raise
+ * MigrationPendingError (a friendly "try again shortly") instead of a crash.
+ *
  * @param {object} [runner] injectable for tests
+ * @param {{budgetMs?:number, waitMs?:number, now?:()=>number}} [opts]
  * @returns {Promise<void>}
  */
-export function ensureMigrated(runner) {
+export function ensureMigrated(runner, opts = {}) {
+  const { budgetMs = 30_000, waitMs = 12_000, now = Date.now } = opts;
   if (!migrated) {
-    migrated = runMigrations(runner).then(
-      () => undefined,
-      (err) => {
-        migrated = null;
-        throw err;
-      },
-    );
+    if (now() < backoffUntil) return Promise.reject(new MigrationPendingError());
+    migrated = (async () => {
+      const startedAt = now();
+      for (;;) {
+        try {
+          await runMigrations(runner);
+          return;
+        } catch (err) {
+          if (!isRateLimit(err)) throw err;
+          if (now() - startedAt + waitMs >= budgetMs) {
+            backoffUntil = now() + 45_000;
+            throw new MigrationPendingError();
+          }
+          await sleep(waitMs);
+        }
+      }
+    })().catch((err) => {
+      migrated = null;
+      throw err;
+    });
   }
   return migrated;
+}
+
+/** Test helper: forget cached state. */
+export function resetMigrationState() {
+  migrated = null;
+  backoffUntil = 0;
 }

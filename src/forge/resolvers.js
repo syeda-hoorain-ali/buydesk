@@ -7,7 +7,7 @@
  * `req.context.accountId`, never from the payload.
  */
 import * as resolverModule from '@forge/resolver';
-import { getServices } from './runtime.js';
+import { getServices, describeFailure } from './runtime.js';
 import { createJiraPort } from './ports/jira.js';
 
 /** Service methods the UI may call. People-only actions are included here: the UI is a person. */
@@ -44,8 +44,8 @@ export function buildResolver() {
         // Spread payload first so a malicious payload cannot overwrite the identity fields.
         return await services[method]({ accountId, source: 'panel' }, { ...(payload ?? {}) });
       } catch (err) {
-        console.error(`Resolver ${method} failed`, err);
-        return { ok: false, error: { code: 'INTERNAL', message: 'Something went wrong. Please try again.' } };
+        if (err?.code !== 'MIGRATING') console.error(`Resolver ${method} failed`, err);
+        return { ok: false, error: describeFailure(err) };
       }
     });
   }

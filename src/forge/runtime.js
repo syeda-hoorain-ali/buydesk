@@ -24,3 +24,13 @@ export function getServices() {
   }
   return servicesPromise;
 }
+
+/**
+ * Turn an unexpected setup error into the standard error envelope. A schema
+ * that is still being created becomes a friendly NOT_CONFIGURED so the UI
+ * shows "try again shortly" instead of a generic failure.
+ */
+export function describeFailure(err) {
+  if (err?.code === 'MIGRATING') return { code: 'NOT_CONFIGURED', message: err.message };
+  return { code: 'INTERNAL', message: 'Something went wrong. Please try again.' };
+}
