@@ -12,6 +12,11 @@
  *                allowPoCreatorReceipt?, procurementAccountIds?[], financeAccountIds?[],
  *                rawTextRetentionMonths? (default 12, spec 11.4) }
  *   setupSteps { project, currency, costCenters, policy, roles }   booleans
+ *   demoMode   true | false (default false). DEMO MODE lets ONE person play every
+ *              role (requester, approver, Finance, Procurement) for testing and
+ *              demos: the segregation-of-duties checks of spec 11.2 are relaxed and
+ *              every decision that relies on that is audited with demo_mode: true.
+ *              Admin only; changed with saveSettings {step: 'demoMode', payload: {enabled}}.
  * Cost centers and budgets live in their own tables.
  */
 import { DEFAULT_POLICY, fromMinor, toMinor } from '../domain/index.js';
@@ -98,5 +103,17 @@ export function buildConfig(all) {
     roles: { ...DEFAULT_ROLES, ...(all.roles ?? {}) },
     setupSteps,
     complete: SETUP_STEPS.every((s) => setupSteps[s] === true),
+    // Only the literal boolean true switches demo mode on (anything else = strict).
+    demoMode: all.demoMode === true,
   };
+}
+
+/**
+ * Is demo mode on for this install? When true, segregation-of-duties checks
+ * (spec 11.2) let the same person act in several roles; callers must audit
+ * every decision that relied on it with `demo_mode: true`.
+ * @param {{cfg:{demoMode?:boolean}}} call
+ */
+export function isDemoMode(call) {
+  return call.cfg.demoMode === true;
 }

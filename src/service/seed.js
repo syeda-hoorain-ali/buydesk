@@ -24,7 +24,8 @@ import { fail } from './errors.js';
 import { formatRequestNo } from './draft.js';
 import { syncJira } from './jiraSync.js';
 import { formatPoNo } from './order.js';
-import { approversFor } from './policyEval.js';
+import { approversFor, chainOptions } from './policyEval.js';
+import { isDemoMode } from './config.js';
 import { requireAdmin } from './setup.js';
 
 /** Demo cost centers; `owner` names a key of the accounts object. */
@@ -98,7 +99,12 @@ async function seedOne(call, row, index, ctx) {
   const submitted = row.status === 'DRAFT' ? null : seedTime(call, addDays(period.start, Math.floor((index * span) / SEED_REQUESTS.length)), index, period.start);
   const createdAt = submitted ?? new Date(call.now.getTime() - 3_600_000);
   const policy = evaluatePolicy({ totalMinor, overBudget: false, categories: row.category ? [row.category] : [], quoteCount: 3, today: call.today }, call.cfg.policy);
-  const { chain } = resolveApprovalChain(policy.steps, approversFor(call, cc), accounts.requester, { allowSamePersonTwice: call.cfg.roles.allowSamePersonTwice === true });
+  // The normal chain logic (owner of the cost center, Finance when the policy
+  // requires it, ...) resolved to the seed accounts. Seed data is a picture of
+  // past approvals, not a live approval, so when one account plays every role
+  // the requester is put on the step instead of leaving the chain empty
+  // (allowRequesterApproval), whether or not demo mode is on.
+  const { chain } = resolveApprovalChain(policy.steps, approversFor(call, cc), accounts.requester, { ...chainOptions(call), allowRequesterApproval: true });
   const request = {
     id: call.repos.newId(),
     requestNo: formatRequestNo(index + 1),
@@ -190,6 +196,11 @@ export async function seedDemoData(call, input) {
       await call.repos.outbox.insert({ id: call.repos.newId(), requestId: r.id, kind: 'createIssue', payload: {}, createdAt: call.now });
     }
   }
+  // One account playing every role cannot take a request through approval while
+  // segregation of duties is enforced. Seeding never switches demo mode on by
+  // itself; it tells the admin to do so (the admin page offers the toggle).
+  const singleAccount = new Set(Object.values(accounts)).size === 1;
+  const demoModeRecommended = singleAccount && !isDemoMode(call);
   return {
     requests: created.length,
     costCenters: SEED_COST_CENTERS.map((c) => c.code),
@@ -197,6 +208,12 @@ export async function seedDemoData(call, input) {
     issuesCreated,
     issuesQueued: created.length - issuesCreated,
     setupComplete: call.cfg.complete,
+    singleAccount,
+    demoMode: isDemoMode(call),
+    demoModeRecommended,
+    ...(demoModeRecommended ? {
+      message: 'Every demo role is played by the same account. To take a request through approval, PO and receipt with this one account, turn on demo mode in the Roles step (it relaxes segregation-of-duties checks; for testing and demos only).',
+    } : {}),
   };
 }
 

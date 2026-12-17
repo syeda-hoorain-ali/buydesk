@@ -114,11 +114,17 @@ export function evaluatePolicy(input, customPolicy = {}) {
  *   only their HIGHEST step is kept, unless `allowSamePersonTwice`. Steps are
  *   in ascending seniority (STEP_ORDER), so "highest" means "last".
  *
+ * - DEMO MODE (`allowRequesterApproval`, an explicit admin setting for tests
+ *   and demos where one person plays every role): when nobody higher can take
+ *   over, the step is NOT blocked; it is assigned to the requester and marked
+ *   `selfApproval: true` so the service can audit it. Escalation to a
+ *   different person is still preferred when one exists.
+ *
  * @param {string[]} steps ordered step names from evaluatePolicy
  * @param {Object<string,string>} approvers step name -> Jira accountId
  * @param {string} requesterId accountId of the requester
- * @param {{allowSamePersonTwice?:boolean}} [opts]
- * @returns {{chain:{stepNo:number, role:string, approverId:string}[], violations:object[]}}
+ * @param {{allowSamePersonTwice?:boolean, allowRequesterApproval?:boolean}} [opts]
+ * @returns {{chain:{stepNo:number, role:string, approverId:string, selfApproval?:boolean}[], violations:object[]}}
  */
 export function resolveApprovalChain(steps, approvers, requesterId, opts = {}) {
   const violations = [];
@@ -130,6 +136,11 @@ export function resolveApprovalChain(steps, approvers, requesterId, opts = {}) {
       const higher = STEP_ORDER.slice(STEP_ORDER.indexOf(role) + 1)
         .map((r) => approvers[r])
         .find((id) => id && id !== requesterId);
+      if (!higher && opts.allowRequesterApproval) {
+        // Demo mode: keep the requester on this step instead of blocking.
+        resolved.push({ role, approverId, selfApproval: true });
+        continue;
+      }
       if (!higher) {
         violations.push({
           rule: 'R-ESCALATE',

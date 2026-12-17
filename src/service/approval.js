@@ -14,6 +14,7 @@ import { fail } from './errors.js';
 import { conflict } from './edit.js';
 import { syncJira } from './jiraSync.js';
 import { approversFor, evaluateRequest, policyView } from './policyEval.js';
+import { isDemoMode } from './config.js';
 import { quoteLineUpdates, quoteOf } from './quotes.js';
 import { isAccountId, isFinanceFor } from './call.js';
 import { currentRound, retireStaleRounds, roleLabel, startNewRound } from './steps.js';
@@ -135,7 +136,11 @@ export async function submitRequest(call, input) {
     request,
     eventType: 'SUBMITTED',
     writeCall: true,
-    payload: { event, total: call.dec(evaluation.totalMinor), overBudget: evaluation.impact.overBudget, chain: evaluation.chain, selectedQuoteId: quote?.id ?? null },
+    payload: {
+      event, total: call.dec(evaluation.totalMinor), overBudget: evaluation.impact.overBudget, chain: evaluation.chain, selectedQuoteId: quote?.id ?? null,
+      // Demo mode put the requester on one of their own steps: say so in the trail.
+      ...(evaluation.chain.some((c) => c.approverId === request.requesterAccountId) ? { demo_mode: true } : {}),
+    },
   });
   const first = steps[0];
   await syncJira(call, request.id, [
@@ -164,21 +169,41 @@ function normaliseDecision(value) {
 /**
  * Can the caller decide the open step? Uses the domain rule, and also lets any
  * Finance member decide a Finance step (spec 11.1 "only a Finance step").
+ *
+ * Demo mode (admin setting, one person plays every role) relaxes the two
+ * segregation rules: the requester may decide a step assigned to them and one
+ * person may approve several steps. The answer says whether the decision
+ * relied on that (`demoMode: true`) so the caller can audit it.
+ * @returns {Promise<{step:object, demoMode:boolean}>}
  */
 async function checkDecider(call, request, live) {
   const actorId = call.ctx.accountId;
   // An approved step counts for whoever actually decided it (a Finance member may decide for the assigned person).
   live = live.map((s) => (s.status === 'approved' && s.decidedBy ? { ...s, approverId: s.decidedBy } : s));
-  const base = { steps: live, actorId, requesterId: request.requesterAccountId, allowSamePersonTwice: call.cfg.roles.allowSamePersonTwice === true };
-  let verdict = canDecide(base);
-  const open = openStep(live);
-  // Global Finance may decide any Finance step; a cost center's finance account only for its own cost center.
-  if (!verdict.ok && open?.role === 'finance' && actorId !== request.requesterAccountId && isFinanceFor(await call.roles(), request)) {
-    // Re-check as if the step were assigned to this Finance member (keeps the "two steps" rule).
-    verdict = canDecide({ ...base, steps: live.map((s) => (s.id === open.id ? { ...s, approverId: actorId } : s)) });
+  const strictTwice = call.cfg.roles.allowSamePersonTwice === true;
+  const demo = isDemoMode(call);
+  const financeOk = async (open) => open?.role === 'finance' && (demo || actorId !== request.requesterAccountId) && isFinanceFor(await call.roles(), request);
+  /** Run the domain check with the given relaxations (plus the Finance re-check). */
+  const verdictFor = async (relax) => {
+    const base = { steps: live, actorId, requesterId: request.requesterAccountId, allowSamePersonTwice: strictTwice || relax, allowSelfApproval: relax };
+    let verdict = canDecide(base);
+    const open = openStep(live);
+    // Global Finance may decide any Finance step; a cost center's finance account only for its own cost center.
+    if (!verdict.ok && (relax || actorId !== request.requesterAccountId) && await financeOk(open)) {
+      // Re-check as if the step were assigned to this Finance member (keeps the "two steps" rule).
+      verdict = canDecide({ ...base, steps: live.map((s) => (s.id === open.id ? { ...s, approverId: actorId } : s)) });
+    }
+    return verdict;
+  };
+  const strict = await verdictFor(false);
+  if (strict.ok) return { step: strict.step, demoMode: false };
+  if (demo) {
+    const relaxed = await verdictFor(true);
+    if (relaxed.ok) return { step: relaxed.step, demoMode: true };
+    // Even demo mode refuses: give the reason that still applies (e.g. "not assigned to you").
+    throw fail(relaxed.code, relaxed.message, { request });
   }
-  if (!verdict.ok) throw fail(verdict.code, verdict.message, { request });
-  return verdict.step;
+  throw fail(strict.code, strict.message, { request });
 }
 
 /**
@@ -196,7 +221,8 @@ export async function decideRequest(call, input) {
   }
   const all = await call.repos.approvalSteps.listByRequest(request.id);
   const live = currentRound(all);
-  const step = await checkDecider(call, request, live);
+  const { step, demoMode: viaDemo } = await checkDecider(call, request, live);
+  const demo = isDemoMode(call);
   const costCenter = await call.repos.costCenters.getById(request.costCenterId);
   const { impact } = await impactOf(call, request, costCenter);
 
@@ -209,7 +235,7 @@ export async function decideRequest(call, input) {
   let addFinance = null;
   if (event === 'APPROVE_LAST' && impact.overBudget && !live.some((s) => s.role === 'finance')) {
     const financeId = approversFor(call, costCenter).finance;
-    if (!financeId || financeId === request.requesterAccountId) {
+    if (!financeId || (financeId === request.requesterAccountId && !demo)) {
       throw fail('VALIDATION', 'This request is now over budget and needs a Finance override, but no Finance approver is configured. Ask an admin.', { request });
     }
     addFinance = { stepNo: live.length + 1, role: 'finance', approverId: financeId };
@@ -271,7 +297,11 @@ export async function decideRequest(call, input) {
     request,
     eventType: 'DECISION',
     writeCall: true,
-    payload: { decision, role: step.role, stepNo: step.stepNo, comment, overBudget: impact.overBudget, amountOver: call.dec(impact.amountOverMinor), from: request.status, to: status },
+    payload: {
+      decision, role: step.role, stepNo: step.stepNo, comment, overBudget: impact.overBudget, amountOver: call.dec(impact.amountOverMinor), from: request.status, to: status,
+      // Allowed only because demo mode relaxed segregation of duties: mark it in the trail.
+      ...(viaDemo ? { demo_mode: true } : {}),
+    },
   });
   await syncJira(call, request.id, decisionMessages(request, decision, status, step, nextStep, comment));
   return {
@@ -379,7 +409,7 @@ async function addMissingFinanceStep(call, request, live) {
   const { impact } = await impactOf(call, request, costCenter);
   if (!impact.overBudget) return null;
   const financeId = approversFor(call, costCenter).finance;
-  if (!financeId || financeId === request.requesterAccountId) return false;
+  if (!financeId || (financeId === request.requesterAccountId && !isDemoMode(call))) return false;
   const stepNo = live.reduce((max, s) => Math.max(max, s.stepNo), 0) + 1;
   await call.repos.approvalSteps.insert({
     id: call.repos.newId(), requestId: request.id, roundNo: live[0].roundNo, stepNo, role: 'finance', approverId: financeId, status: 'open', openedAt: call.now,

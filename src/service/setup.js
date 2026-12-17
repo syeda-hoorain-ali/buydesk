@@ -3,7 +3,7 @@
  */
 import { periodFor, validateDate, validateString } from '../domain/index.js';
 import { isAccountId } from './call.js';
-import { ADMIN_PAGE_HINT, SETUP_STEPS, defaultDecimalPolicy } from './config.js';
+import { ADMIN_PAGE_HINT, SETUP_STEPS, defaultDecimalPolicy, isDemoMode } from './config.js';
 import { fail } from './errors.js';
 import { dateForPeriod } from './read.js';
 
@@ -64,7 +64,12 @@ export async function getSettings(call) {
   const base = {
     currency: call.cfg.currency,
     periodType: call.cfg.periodType,
+    // The CURRENT budget period label (e.g. 2026-Q4 or 2026-12), from today and
+    // the install's period type; the admin page uses it as placeholder and prefill.
+    period: periodFor(call.today, call.cfg.periodType).label,
     configured: call.cfg.complete,
+    // Everyone sees whether demo mode is on (the UIs show a warning banner).
+    demoMode: isDemoMode(call),
     mcpEndpoint: `https://mcp.atlassian.com/forge/${call.appId ?? DEFAULT_APP_ID}`,
   };
   if (call.rovoEnabled !== undefined) base.rovoEnabled = call.rovoEnabled;
@@ -293,14 +298,33 @@ async function saveCostCenters(call, payload) {
 }
 
 /**
+ * Switch demo mode on or off ({enabled: boolean}). Not one of the five setup
+ * steps, so it never marks setup as done. Audited as SETTINGS_CHANGED (the
+ * write-call row) plus a DEMO_MODE_CHANGED event that is easy to find.
+ */
+async function saveDemoMode(call, payload) {
+  if (typeof payload.enabled !== 'boolean') throw fail('VALIDATION', 'enabled: must be true or false.');
+  const before = isDemoMode(call);
+  await call.repos.settings.set('demoMode', payload.enabled, call.now);
+  await call.audit({ eventType: 'SETTINGS_CHANGED', writeCall: true, payload: { step: 'demoMode', before, after: payload.enabled } });
+  await call.audit({ eventType: 'DEMO_MODE_CHANGED', payload: { demo_mode: payload.enabled, before } });
+  return { step: 'demoMode', saved: { enabled: payload.enabled }, setupSteps: call.cfg.setupSteps, complete: call.cfg.complete };
+}
+
+/**
  * saveSettings {step, payload}: admin only. Marks the step done and audits
- * the change with old and new values.
+ * the change with old and new values. step 'demoMode' ({enabled}) switches
+ * demo mode (see config.js) and is not a setup step.
  */
 export async function saveSettings(call, input) {
   await requireAdmin(call, 'change BuyDesk settings');
   const { step } = input;
   const payload = input.payload ?? {};
-  if (!SETUP_STEPS.includes(step)) throw fail('VALIDATION', `step: must be one of ${SETUP_STEPS.join(', ')}.`);
+  if (step === 'demoMode') {
+    if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) throw fail('VALIDATION', 'payload: must be an object.');
+    return saveDemoMode(call, payload);
+  }
+  if (!SETUP_STEPS.includes(step)) throw fail('VALIDATION', `step: must be one of ${SETUP_STEPS.join(', ')}, or demoMode.`);
   if (typeof payload !== 'object' || Array.isArray(payload)) throw fail('VALIDATION', 'payload: must be an object.');
   const before = call.cfg.raw[step] ?? null;
   let after;

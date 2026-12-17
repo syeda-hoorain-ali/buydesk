@@ -6,6 +6,7 @@ import { allowedEvents, lineTotal, openStep } from '../domain/index.js';
 import { budgetView, impactOf } from './budget.js';
 import { isFinanceFor } from './call.js';
 import { evaluateRequest, policyView } from './policyEval.js';
+import { isDemoMode } from './config.js';
 import { currentRound, roleLabel } from './steps.js';
 
 /** Statuses in which the requester may still edit lines and quotes. */
@@ -94,7 +95,7 @@ export async function requestView(call, request) {
   const viewer = {
     accountId: me,
     isRequester: request.requesterAccountId === me,
-    isOpenStepApprover: Boolean(open && (open.approverId === me || (open.role === 'finance' && financeHere))) && request.requesterAccountId !== me,
+    isOpenStepApprover: Boolean(open && (open.approverId === me || (open.role === 'finance' && financeHere))) && (request.requesterAccountId !== me || isDemoMode(call)),
     isProcurement: roles.isProcurement,
     // Finance for THIS request: global Finance or this cost center's finance account.
     isFinance: financeHere,
@@ -108,6 +109,8 @@ export async function requestView(call, request) {
 
   return {
     currency: call.cfg.currency,
+    // The panel shows a warning banner while demo mode relaxes segregation of duties.
+    demoMode: isDemoMode(call),
     request: {
       requestNo: request.requestNo,
       issueKey: request.issueKey,

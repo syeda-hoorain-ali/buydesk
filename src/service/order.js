@@ -15,8 +15,9 @@
  * request's received value is always re-derived from them.
  */
 import { lineTotal, threeWayMatch, transition, validateReceipt, validateString } from '../domain/index.js';
-import { loadVisibleRequest, requireNotRequester, requirePerson } from './access.js';
+import { loadVisibleRequest, requirePerson } from './access.js';
 import { isFinanceFor } from './call.js';
+import { isDemoMode } from './config.js';
 import { fail } from './errors.js';
 import { conflict } from './edit.js';
 import { syncJira } from './jiraSync.js';
@@ -35,6 +36,29 @@ async function requirePo(call, request) {
   const po = await call.repos.purchaseOrders.getByRequest(request.id);
   if (!po) throw fail('CONFLICT', `${request.requestNo} has no purchase order record. Ask Procurement to check it.`, { request });
   return po;
+}
+
+/**
+ * Segregation-of-duties check with the demo-mode escape hatch.
+ * Strict (default): a breach throws FORBIDDEN with `message`.
+ * Demo mode (admin setting, one person plays every role): the breach is
+ * allowed and recorded in `breaches`, so the caller audits demo_mode: true.
+ * @param {object} call
+ * @param {boolean} breached is the same person acting twice?
+ * @param {string} message refusal shown in strict mode
+ * @param {object} request
+ * @param {string[]} breaches collects the names of the rules demo mode relaxed
+ * @param {string} rule short name for the audit payload
+ */
+function segregation(call, breached, message, request, breaches, rule) {
+  if (!breached) return;
+  if (!isDemoMode(call)) throw fail('FORBIDDEN', message, { request });
+  breaches.push(rule);
+}
+
+/** Audit payload fields for decisions that relied on demo mode. */
+function demoMarker(breaches) {
+  return breaches.length ? { demo_mode: true, relaxedChecks: breaches } : {};
 }
 
 /** True when the account decided an approval step of this request in any round (approve or otherwise). */
@@ -57,15 +81,14 @@ export async function createPurchaseOrder(call, input) {
   requirePerson(call, 'create a purchase order');
   const request = await loadVisibleRequest(call, input);
   await requireBuyer(call, request, 'create a purchase order');
-  requireNotRequester(call, request, 'create its purchase order');
+  const breaches = [];
+  segregation(call, request.requesterAccountId === call.ctx.accountId, `You requested ${request.requestNo}, so someone else must create its purchase order.`, request, breaches, 'requester_creates_po');
   if (request.status !== 'APPROVED') {
     throw fail('INVALID_TRANSITION', `A purchase order needs an APPROVED request; ${request.requestNo} is ${request.status}.`, { request });
   }
   // Every round counts: an approval that was later superseded is still an approval by this person.
   const allSteps = await call.repos.approvalSteps.listByRequest(request.id);
-  if (decidedAnyStep(allSteps, call.ctx.accountId)) {
-    throw fail('FORBIDDEN', `You approved ${request.requestNo}, so someone else must create its purchase order.`, { request });
-  }
+  segregation(call, decidedAnyStep(allSteps, call.ctx.accountId), `You approved ${request.requestNo}, so someone else must create its purchase order.`, request, breaches, 'approver_creates_po');
   const terms = validateString('terms', input.terms, { max: 1000, required: false }) ?? '';
   const lines = await call.repos.lines.listByRequest(request.id);
   const quote = request.selectedQuoteId ? await call.repos.quotes.getById(request.selectedQuoteId) : null;
@@ -101,7 +124,7 @@ export async function createPurchaseOrder(call, input) {
   // 2. Commit point: the status change.
   const status = transition(request.status, 'CREATE_PO');
   if (!(await call.repos.requests.update(request.id, request.version, { status }, call.now))) throw conflict(request);
-  await call.audit({ request, eventType: 'PO_CREATED', writeCall: true, payload: { poNo: po.poNo, total: call.dec(po.totalMinor), vendor: po.vendor, terms: po.terms } });
+  await call.audit({ request, eventType: 'PO_CREATED', writeCall: true, payload: { poNo: po.poNo, total: call.dec(po.totalMinor), vendor: po.vendor, terms: po.terms, ...demoMarker(breaches) } });
   await syncJira(call, request.id, [{ kind: 'label' }, { kind: 'comment', text: `Purchase order ${po.poNo} was created for ${call.fmt(po.totalMinor)}${po.vendor ? ` from ${po.vendor}` : ''}.` }]);
   return { requestNo: request.requestNo, poNo: po.poNo, status, total: call.dec(po.totalMinor), vendor: po.vendor, currency: call.cfg.currency, version: request.version + 1 };
 }
@@ -164,14 +187,13 @@ export async function recordReceipt(call, input) {
   requirePerson(call, 'record a receipt');
   const request = await loadVisibleRequest(call, input);
   await requireBuyer(call, request, 'record a receipt');
-  requireNotRequester(call, request, 'record what was received');
+  const breaches = [];
+  segregation(call, request.requesterAccountId === call.ctx.accountId, `You requested ${request.requestNo}, so someone else must record what was received.`, request, breaches, 'requester_receives');
   if (!['ORDERED', 'PARTIALLY_RECEIVED'].includes(request.status)) {
     throw fail('INVALID_TRANSITION', `Receipts need an ordered request; ${request.requestNo} is ${request.status}.`, { request });
   }
   const po = await requirePo(call, request);
-  if (po.issuedBy === call.ctx.accountId && call.cfg.roles.allowPoCreatorReceipt !== true) {
-    throw fail('FORBIDDEN', `You created ${po.poNo}, so someone else must record what was received.`, { request });
-  }
+  segregation(call, po.issuedBy === call.ctx.accountId && call.cfg.roles.allowPoCreatorReceipt !== true, `You created ${po.poNo}, so someone else must record what was received.`, request, breaches, 'po_creator_receives');
   if (!Number.isInteger(input.lineNo)) throw fail('VALIDATION', 'lineNo: must be a whole number.');
   const before = await receiptState(call, request, po);
   const line = before.lines.find((l) => l.lineNo === input.lineNo);
@@ -196,7 +218,7 @@ export async function recordReceipt(call, input) {
   const state = settled?.state ?? await receiptState(call, fresh, po);
   const status = fresh.status;
 
-  await call.audit({ request, eventType: 'RECEIPT_RECORDED', writeCall: true, payload: { poNo: po.poNo, lineNo: line.lineNo, quantity: input.quantity, received: call.dec(state.receivedMinor), status } });
+  await call.audit({ request, eventType: 'RECEIPT_RECORDED', writeCall: true, payload: { poNo: po.poNo, lineNo: line.lineNo, quantity: input.quantity, received: call.dec(state.receivedMinor), status, ...demoMarker(breaches) } });
   const jira = [{ kind: 'label' }];
   const matchResult = settled?.state.matchResult ?? null;
   if (settled && matchResult?.passed) {
@@ -224,7 +246,8 @@ export async function acceptVariance(call, input) {
   const request = await loadVisibleRequest(call, input);
   const roles = await call.roles();
   if (!isFinanceFor(roles, request) && !roles.isAdmin) throw fail('FORBIDDEN', 'Only Finance or a Jira admin can accept a variance.', { request });
-  requireNotRequester(call, request, 'accept the variance');
+  const breaches = [];
+  segregation(call, request.requesterAccountId === call.ctx.accountId, `You requested ${request.requestNo}, so someone else must accept the variance.`, request, breaches, 'requester_accepts_variance');
   if (request.status !== 'RECEIVED') {
     throw fail('INVALID_TRANSITION', `Only a RECEIVED request with a match variance can be accepted; ${request.requestNo} is ${request.status}.`, { request });
   }
@@ -232,7 +255,7 @@ export async function acceptVariance(call, input) {
   const status = transition(request.status, 'CLOSE');
   const matchResult = { ...(request.matchResult ?? {}), accepted: { by: call.ctx.accountId, at: call.now.toISOString(), comment } };
   if (!(await call.repos.requests.update(request.id, request.version, { status, matchResult }, call.now))) throw conflict(request);
-  await call.audit({ request, eventType: 'VARIANCE_ACCEPTED', writeCall: true, payload: { comment, received: call.dec(request.receivedMinor) } });
+  await call.audit({ request, eventType: 'VARIANCE_ACCEPTED', writeCall: true, payload: { comment, received: call.dec(request.receivedMinor), ...demoMarker(breaches) } });
   await syncJira(call, request.id, [{ kind: 'label' }]);
   return { requestNo: request.requestNo, status, version: request.version + 1 };
 }

@@ -6,6 +6,18 @@
  */
 import { evaluatePolicy, lineTotal, resolveApprovalChain } from '../domain/index.js';
 import { budgetDateOf, budgetFor, budgetWarning, impactFor } from './budget.js';
+import { isDemoMode } from './config.js';
+
+/**
+ * Options for resolveApprovalChain from the install settings. In demo mode
+ * (one person plays every role) the requester may hold a step when nobody
+ * else can, and one person may hold several steps, so the full chain still
+ * runs step by step.
+ */
+export function chainOptions(call) {
+  const demo = isDemoMode(call);
+  return { allowSamePersonTwice: call.cfg.roles.allowSamePersonTwice === true || demo, allowRequesterApproval: demo };
+}
 
 /** Who approves each step role for this cost center (spec 8.2 step 3). */
 export function approversFor(call, costCenter) {
@@ -27,11 +39,11 @@ async function findDuplicate(call, request, lines, totalMinor) {
   if (vendors.size === 0 || totalMinor <= 0) return null;
   const since = new Date(call.now.getTime() - call.cfg.policy.duplicateWindowDays * 86_400_000);
   const similar = await call.repos.requests.listSimilar(request.requesterAccountId, totalMinor, since, request.id);
-  for (const other of similar.filter((r) => r.status !== 'CANCELLED')) {
-    const otherLines = await call.repos.lines.listByRequest(other.id);
-    if (otherLines.some((l) => vendors.has((l.vendor || '').toLowerCase()))) return { requestNo: other.requestNo };
-  }
-  return null;
+  // Load the candidates' lines in parallel (not one query after another), keep the first match in order.
+  const candidates = similar.filter((r) => r.status !== 'CANCELLED');
+  const lineLists = await Promise.all(candidates.map((other) => call.repos.lines.listByRequest(other.id)));
+  const hit = candidates.find((_, i) => lineLists[i].some((l) => vendors.has((l.vendor || '').toLowerCase())));
+  return hit ? { requestNo: hit.requestNo } : null;
 }
 
 /**
@@ -42,9 +54,12 @@ async function findDuplicate(call, request, lines, totalMinor) {
  */
 export async function evaluateRequest(call, { request, lines, quoteCount, costCenter }) {
   const totalMinor = lineTotal(lines);
-  const status = await budgetFor(call, costCenter, { date: budgetDateOf(call, request), excludeRequestNo: request.requestNo });
+  // The budget figures and the duplicate search are independent reads: run them together.
+  const [status, duplicateOf] = await Promise.all([
+    budgetFor(call, costCenter, { date: budgetDateOf(call, request), excludeRequestNo: request.requestNo }),
+    findDuplicate(call, request, lines, totalMinor),
+  ]);
   const impact = impactFor(status, totalMinor);
-  const duplicateOf = await findDuplicate(call, request, lines, totalMinor);
   const policy = evaluatePolicy({
     totalMinor,
     overBudget: impact.overBudget,
@@ -54,9 +69,7 @@ export async function evaluateRequest(call, { request, lines, quoteCount, costCe
     today: call.today,
     duplicateOf,
   }, call.cfg.policy);
-  const resolved = resolveApprovalChain(policy.steps, approversFor(call, costCenter), request.requesterAccountId, {
-    allowSamePersonTwice: call.cfg.roles.allowSamePersonTwice === true,
-  });
+  const resolved = resolveApprovalChain(policy.steps, approversFor(call, costCenter), request.requesterAccountId, chainOptions(call));
   const blockers = [...policy.violations, ...resolved.violations];
   const warning = budgetWarning(status, costCenter);
   if (warning) policy.warnings.push(warning);

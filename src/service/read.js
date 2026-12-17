@@ -10,6 +10,7 @@ import { costCenterView, findCostCenter, resolveCostCenter } from './costCenters
 import { csvCell } from './csv.js';
 import { fail } from './errors.js';
 import { evaluateRequest, policyView } from './policyEval.js';
+import { isDemoMode } from './config.js';
 import { isLiveStep, roleLabel } from './steps.js';
 import { activityView, requestView } from './views.js';
 
@@ -90,7 +91,9 @@ async function openStepsFor(call) {
   const result = [];
   for (const step of [...byId.values()].sort((a, b) => String(a.openedAt).localeCompare(String(b.openedAt)))) {
     const request = await call.repos.requests.getById(step.requestId);
-    if (!request || request.status !== 'PENDING_APPROVAL' || request.requesterAccountId === call.ctx.accountId) continue;
+    if (!request || request.status !== 'PENDING_APPROVAL') continue;
+    // Never the caller's own request, except in demo mode (one person plays every role).
+    if (request.requesterAccountId === call.ctx.accountId && !isDemoMode(call)) continue;
     if (step.approverId !== call.ctx.accountId && !isFinanceFor(roles, request)) continue;
     if (!(await isLiveStep(call, step))) continue; // an older round's leftover, not a real task
     result.push({ step, request });

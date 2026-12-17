@@ -37,12 +37,14 @@ export function openStep(steps) {
  * @param {string} p.actorId caller's accountId (from context, never from input)
  * @param {string} p.requesterId
  * @param {boolean} [p.allowSamePersonTwice] admin setting that switches off the two-steps rule
+ * @param {boolean} [p.allowSelfApproval] DEMO MODE only: the requester may decide a step
+ *   assigned to them (one person plays every role). Off by default (spec 11.2).
  * @returns {{ok:boolean, code?:string, message?:string, step?:object}}
  */
-export function canDecide({ steps, actorId, requesterId, allowSamePersonTwice = false }) {
+export function canDecide({ steps, actorId, requesterId, allowSamePersonTwice = false, allowSelfApproval = false }) {
   const step = openStep(steps);
   if (!step) return { ok: false, code: 'FORBIDDEN', message: 'No approval step is open.' };
-  if (actorId === requesterId) {
+  if (actorId === requesterId && !allowSelfApproval) {
     return { ok: false, code: 'FORBIDDEN', message: 'You cannot approve your own request.' };
   }
   if (step.approverId !== actorId) {
