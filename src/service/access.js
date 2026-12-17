@@ -30,18 +30,17 @@ export async function loadVisibleRequest(call, input) {
   if (!requestNo && !issueKey) throw fail('VALIDATION', 'requestNo: is required (for example BD-0001).');
   const request = requestNo ? await call.repos.requests.getByNo(requestNo) : await call.repos.requests.getByIssueKey(issueKey);
   const label = requestNo ? `Request ${requestNo.toUpperCase()}` : `A BuyDesk request for ${issueKey.toUpperCase()}`;
-  if (!request || !(await canRead(call, request))) throw notFound(label);
+  if (!request) throw notFound(label);
   // In the issue panel, also respect Jira's own browse permission (spec 11.1).
   // canBrowse is a REQUIRED port method (assertPorts), never feature-detected.
-  if (call.ctx.source === 'panel' && request.issueKey) {
-    let browse = false;
-    try {
-      browse = await call.jira.canBrowse(call.ctx.accountId, request.issueKey);
-    } catch {
-      browse = false;
-    }
-    if (!browse) throw notFound(label);
-  }
+  // Both checks are independent, so they run at the same time (the Jira
+  // permission check is the slowest part of loading the panel).
+  const needsBrowse = call.ctx.source === 'panel' && Boolean(request.issueKey);
+  const [readable, browse] = await Promise.all([
+    canRead(call, request),
+    needsBrowse ? Promise.resolve().then(() => call.jira.canBrowse(call.ctx.accountId, request.issueKey)).catch(() => false) : true,
+  ]);
+  if (!readable || !browse) throw notFound(label);
   return request;
 }
 

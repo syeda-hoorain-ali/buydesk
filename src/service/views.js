@@ -82,11 +82,18 @@ export async function requestView(call, request) {
 
   // Drafts are re-evaluated live so budget and need-by warnings are current;
   // submitted requests show the snapshot stored at the last evaluation.
+  // A live evaluation already computes the budget figures for the same period
+  // (submit date, this request excluded), so reuse them instead of reading the
+  // budget a second time.
   let snapshot = request.policySnapshot;
+  let budgetStatus;
+  let impact;
   if (EDITABLE.includes(request.status) && costCenter) {
-    snapshot = (await evaluateRequest(call, { request, lines, quoteCount: quotes.length, costCenter })).snapshot;
+    const evaluation = await evaluateRequest(call, { request, lines, quoteCount: quotes.length, costCenter });
+    ({ snapshot, status: budgetStatus, impact } = evaluation);
+  } else if (costCenter) {
+    ({ status: budgetStatus, impact } = await impactOf(call, request, costCenter));
   }
-  const { status: budgetStatus, impact } = costCenter ? await impactOf(call, request, costCenter) : {};
   const live = currentRound(steps);
   // Only a pending request has a step anyone can act on.
   const open = request.status === 'PENDING_APPROVAL' ? openStep(live) : undefined;
@@ -102,10 +109,13 @@ export async function requestView(call, request) {
     isAdmin: roles.isAdmin,
   };
   // One batched name look-up for everyone shown on the panel.
-  const names = await call.userNames([
-    request.requesterAccountId, ...steps.map((s) => s.approverId), ...steps.map((s) => s.decidedBy), ...events.map((e) => e.actorAccountId),
+  // Name look-up and the "approver unavailable" check are independent Jira calls: run them together.
+  const [names, unavailable] = await Promise.all([
+    call.userNames([
+      request.requesterAccountId, ...steps.map((s) => s.approverId), ...steps.map((s) => s.decidedBy), ...events.map((e) => e.actorAccountId),
+    ]),
+    open ? isUnavailable(call, open.approverId) : false,
   ]);
-  const unavailable = open ? await isUnavailable(call, open.approverId) : false;
 
   return {
     currency: call.cfg.currency,
