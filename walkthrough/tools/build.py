@@ -1,9 +1,14 @@
-import os, sys, textwrap
-sys.path.insert(0, os.path.dirname(__file__))
+import os, sys, textwrap, wave
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)  # the walkthrough/ folder
+sys.path.insert(0, HERE)
 from slides import SLIDES
 from PIL import Image, ImageDraw, ImageFont
-CAP="/mnt/project-files/buydesk-walkthrough/captures"
-OUT="/home/user/wt/frames"; os.makedirs(OUT, exist_ok=True)
+CAP=os.path.join(ROOT,"captures")
+AUDIO=os.path.join(ROOT,"audio")
+# Frames are scratch output: pass a directory as argv[1] (default walkthrough/frames, not committed).
+OUT=os.path.abspath(sys.argv[1] if len(sys.argv)>1 else os.path.join(ROOT,"frames")); os.makedirs(OUT, exist_ok=True)
+PAUSE=0.4  # seconds of silence after each clip
 W,H=1280,720
 F="/usr/share/fonts/truetype/dejavu/"
 fb=ImageFont.truetype(F+"DejaVuSans-Bold.ttf",22); fr=ImageFont.truetype(F+"DejaVuSans.ttf",24)
@@ -28,10 +33,18 @@ for i,(img,sec,cap) in enumerate(SLIDES):
         for line in textwrap.wrap(cap,62):
             d.text((90,y),line,font=ftr,fill=(220,228,240)); y+=44
     c.save(f"{OUT}/{i:03d}.png")
-    durs.append(max(5.0, round(len(cap.split())/2.5+2.0,1)))
+    # Duration = narration clip length + a short pause (fall back to a word-count estimate if no clip yet)
+    ap=os.path.join(AUDIO,f"{i:03d}.wav")
+    if os.path.exists(ap):
+        with wave.open(ap) as w: durs.append(round(w.getnframes()/w.getframerate()+PAUSE,3))
+    else:
+        durs.append(max(5.0, round(len(cap.split())/2.5+2.0,1)))
 with open(f"{OUT}/list.txt","w") as f:
     for i,dd in enumerate(durs): f.write(f"file '{OUT}/{i:03d}.png'\nduration {dd}\n")
     f.write(f"file '{OUT}/{len(durs)-1:03d}.png'\n")
+# Audio concat list: each clip followed by PAUSE of silence is produced by ffmpeg's apad (see README)
+with open(f"{OUT}/audio.txt","w") as f:
+    for i in range(len(durs)): f.write(f"file '{AUDIO}/{i:03d}.wav'\n")
 # check wrapped lines fit
 print(len(SLIDES),"slides", round(sum(durs)),"seconds")
 for i,(img,sec,cap) in enumerate(SLIDES):
