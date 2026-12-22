@@ -89,25 +89,33 @@ interface JiraTransition {
   to: JiraStatus;
 }
 
-/** Status names that say how a request ended, best match first (compared in lower case). */
 const CANCELLED_NAMES = ['cancelled', 'canceled', 'withdrawn', "won't do"];
 const REJECTED_NAMES = ['rejected', 'declined', 'denied'];
-const COMPLETED_NAMES = ['closed', 'completed', 'done', 'resolved'];
+const NEUTRAL_NAMES = ['closed', 'done', 'resolved'];
 
 /**
- * Pick the move that ends the work item. A matching name wins, then the
- * neutral "Closed"/"Done", then any other finished status, except one that would say the opposite
- * (a cancelled request must not become "Approved", a completed one not "Rejected").
+ * Jira status names (lower case) that fit each way a request can end, best
+ * match first. Not going ahead can be shown as either "Cancelled" or
+ * "Rejected" when the workflow has only one of them.
+ */
+const FINISH_NAMES: Partial<Record<RequestStatus, readonly string[]>> = {
+  CANCELLED: [...CANCELLED_NAMES, ...REJECTED_NAMES, ...NEUTRAL_NAMES],
+  REJECTED: [...REJECTED_NAMES, ...CANCELLED_NAMES, ...NEUTRAL_NAMES],
+  CLOSED: ['purchased', 'received', 'completed', ...NEUTRAL_NAMES],
+};
+
+/**
+ * Pick the move that ends the work item, by status name only. We never fall
+ * back to "any finished status": that could mark a cancelled request as
+ * "Purchased". Undefined when no name fits.
  */
 function pickFinish(transitions: JiraTransition[], state: RequestStatus): JiraTransition | undefined {
   const finished = transitions.filter((t) => t.to.statusCategory?.key === 'done');
-  const own = state === 'CANCELLED' ? CANCELLED_NAMES : state === 'REJECTED' ? REJECTED_NAMES : [];
-  for (const name of [...own, ...COMPLETED_NAMES]) {
+  for (const name of FINISH_NAMES[state] ?? []) {
     const match = finished.find((t) => t.to.name.trim().toLowerCase() === name);
     if (match) return match;
   }
-  const misleading = ['approved', ...CANCELLED_NAMES, ...REJECTED_NAMES];
-  return finished.find((t) => !misleading.includes(t.to.name.trim().toLowerCase()));
+  return undefined;
 }
 
 /**
@@ -166,7 +174,7 @@ export function createJiraPort({ request = defaultRequest }: { request?: Request
       const { transitions } = await jira<{ transitions: JiraTransition[] }>('GET', route`/rest/api/3/issue/${issueKey}/transitions`);
       const move = pickFinish(transitions, state);
       if (!move) {
-        console.warn('BuyDesk: the Jira workflow offers no finished status for a request that is', state);
+        console.warn('BuyDesk: the Jira workflow offers no fitting finished status for a request that is', state);
         return;
       }
       try {

@@ -416,7 +416,7 @@ A request counts against the budget period that contains its submit date.
 
 Jira holds the conversation anchor and labels; SQL is the source of truth for money and status.
 
-The app sets exactly one state label on the work item, bd-<state> (for example bd-pending-approval), and removes the previous one, so JQL works without custom fields. When a request ends (REJECTED, CANCELLED or CLOSED) the app also moves the work item to a finished Jira status: one with a matching name if the workflow offers it, otherwise another status of the Done category. If the workflow offers no such move or refuses it, the Jira status stays as it is.
+The app sets exactly one state label on the work item, bd-<state> (for example bd-pending-approval), and removes the previous one, so JQL works without custom fields. When a request ends (REJECTED, CANCELLED or CLOSED) the app also moves the work item to a finished Jira status: one whose name fits (Cancelled or Rejected for a request that does not go ahead, Purchased or Received for a closed one, otherwise Closed, Done or Resolved). If the workflow offers no fitting move or refuses it, the Jira status stays as it is.
 
 Migrations are idempotent and run through the Forge migration runner. An ensureMigrated() guard runs at the start of every cold invocation, and the same function is mapped to an hourly scheduled trigger.
 Entities

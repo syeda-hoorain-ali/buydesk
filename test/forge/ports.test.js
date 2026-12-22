@@ -115,13 +115,17 @@ test('finishIssue picks the status that fits how the request ended', async () =>
     await port.finishIssue('BUY-1', state);
     assert.equal(moved(calls), expected, state);
   }
-  const custom = workflow({ moves: [['Approved', 'done'], ['Received', 'done']] });
-  await custom.port.finishIssue('BUY-1', 'CANCELLED');
-  assert.equal(moved(custom.calls), 'Received', 'any finished status, but never Approved');
+  // A real procurement workflow without "Cancelled": a cancelled request must never become "Purchased".
+  const procurement = [['In Review', 'indeterminate'], ['Purchased', 'done'], ['Rejected', 'done']];
+  for (const [state, expected] of [['CANCELLED', 'Rejected'], ['REJECTED', 'Rejected'], ['CLOSED', 'Purchased']]) {
+    const { calls, port } = workflow({ moves: procurement });
+    await port.finishIssue('BUY-1', state);
+    assert.equal(moved(calls), expected, state);
+  }
 });
 
 test('finishIssue leaves the item alone when it is finished or no move fits', async () => {
-  for (const options of [{ current: 'done', moves: [['Done', 'done']] }, { moves: [['In progress', 'indeterminate'], ['Approved', 'done']] }]) {
+  for (const options of [{ current: 'done', moves: [['Done', 'done']] }, { moves: [['In progress', 'indeterminate'], ['Purchased', 'done']] }]) {
     const { calls, port } = workflow(options);
     await port.finishIssue('BUY-1', 'CANCELLED');
     assert.equal(moved(calls), undefined);
