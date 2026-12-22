@@ -142,3 +142,25 @@ test('budget effect label follows the service effect; quote hint only while edit
   assert.equal(showsQuoteHint('CHANGES_REQUESTED'), true);
   for (const s of ['APPROVED', 'CLOSED', 'PENDING_APPROVAL', 'ORDERED']) assert.equal(showsQuoteHint(s), false);
 });
+
+test('a cost center without a budget never reads "Within budget"', async () => {
+  const { budgetStatusText } = await import('../../src/frontend/shared/format.ts');
+  assert.equal(budgetStatusText(null), '⚠ No budget set');
+  assert.equal(budgetStatusText(undefined), '⚠ No budget set');
+  assert.equal(budgetStatusText(-1), '✖ Over budget');
+  assert.equal(budgetStatusText(0), '✔ Within budget');
+});
+
+test('Edit dialog: a cleared vendor reaches the server, a cleared need-by date is refused', async () => {
+  const { buildEditFields, validateEdit } = await import('../../src/frontend/shared/actions.ts');
+  const form = { title: ' Laptops ', needBy: '2026-12-30', justification: '' };
+  const line = { lineNo: 1, quantity: '5', unitPrice: '1250', vendor: ' ' };
+  // JSON is what really crosses the bridge: an undefined vendor would vanish here.
+  const sent = JSON.parse(JSON.stringify(buildEditFields(form, [line])));
+  assert.deepEqual(sent.lines, [{ lineNo: 1, quantity: 5, unitPrice: 1250, vendor: '' }]);
+  assert.equal(sent.title, 'Laptops');
+  assert.equal(validateEdit(form, [line], true), null);
+  assert.match(validateEdit({ ...form, needBy: '' }, [line], true), /need-by date is required/);
+  assert.equal(validateEdit({ ...form, needBy: '' }, [line], false), null);
+  assert.match(validateEdit(form, [{ ...line, quantity: '0' }], true), /whole quantity/);
+});

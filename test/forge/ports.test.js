@@ -87,3 +87,13 @@ test('LLM port returns text, or null on failure', async () => {
   const bad = createLlmPort({ chat: async () => { throw new Error('quota'); } });
   assert.equal(await bad.explainQuotes({}), null);
 });
+
+test('a failed Jira call names the request path in its message', async () => {
+  const { port } = fakeJira(() => ({ status: 404 }));
+  await assert.rejects(port.addComment('BUY-1', 'hi'), (e) => /BUY-1/.test(e.message) && !e.message.includes('[object Object]'));
+});
+
+test('LLM port accepts an answer that is a plain string', async () => {
+  const port = createLlmPort({ chat: async () => ({ choices: [{ message: { content: ' Plain. ' } }] }) });
+  assert.equal(await port.explainQuotes({ ranked: [] }), 'Plain.');
+});

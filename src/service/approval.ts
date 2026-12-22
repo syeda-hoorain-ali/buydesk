@@ -360,11 +360,15 @@ export async function decideRequest(call: Call, input: DecideRequestInput): Prom
     approvedTotalMinor: status === 'APPROVED' ? request.totalMinor : undefined,
   }, call.now);
   let finalStatus = status;
+  let finalVersion = request.version + 1;
   if (!saved) {
     // The decision is recorded; something else touched the request row in
     // between. Finish the move from the recorded steps instead of failing.
     await rollForwardApproval(call, request.id);
-    finalStatus = (await call.repos.requests.getById(request.id))?.status ?? status;
+    // Report what is stored now: a stale version would make the next edit fail with CONFLICT.
+    const fresh = await call.repos.requests.getById(request.id);
+    finalStatus = fresh?.status ?? status;
+    finalVersion = fresh?.version ?? finalVersion;
   }
   await call.audit({
     request,
@@ -382,7 +386,7 @@ export async function decideRequest(call: Call, input: DecideRequestInput): Prom
     requestNo: request.requestNo,
     decision,
     status: finalStatus,
-    version: request.version + 1,
+    version: finalVersion,
     nextApprover: nextStep ? { accountId: nextStep.approverId, role: nextStep.role } : null,
   };
 }

@@ -327,7 +327,8 @@ function cleanBudgets(call: Call, cc: CostCenterPayload, i: number): { period: P
 async function saveCostCenters(call: Call, payload: { costCenters?: unknown }): Promise<SavedCostCenters> {
   const list = payload.costCenters;
   if (!Array.isArray(list) || list.length < 1 || list.length > 100) throw fail('VALIDATION', 'costCenters: provide 1 to 100 cost centers.');
-  const cleaned = list.map((cc: CostCenterPayload, i) => {
+  const cleaned = list.map((entry: CostCenterPayload | null | undefined, i) => {
+    const cc = entry ?? {}; // an empty entry then fails validation by name instead of crashing
     const code = validateString(`costCenters[${i}].code`, cc.code, { max: 32 }).toUpperCase();
     if (!/^[A-Z0-9_-]+$/.test(code)) throw fail('VALIDATION', `costCenters[${i}].code: use letters, digits, - or _.`);
     return {

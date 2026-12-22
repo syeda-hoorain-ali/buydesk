@@ -100,7 +100,7 @@ export const SEED_COST_CENTERS: SeedCostCenter[] = [
   { code: 'MKT', name: 'Marketing', owner: 'marketingOwner', budget: 15_000, groups: ['marketing'] },
 ];
 
-/** Demo requests in request-number order. Amounts are in major units (USD). */
+/** Demo requests in request-number order. Amounts are in major units of the install currency (USD unless one is set). */
 export const SEED_REQUESTS: SeedRequest[] = [
   { cc: 'DESIGN', title: 'Figma licenses, annual', qty: 12, unit: 300, status: 'CLOSED', vendor: 'Figma', category: 'SaaS' },
   { cc: 'DESIGN', title: '4 monitors', qty: 4, unit: 600, status: 'CLOSED', vendor: 'Dell' },
@@ -161,7 +161,9 @@ function seedTime(call: Call, date: string, index: number, periodStart: string):
 async function seedOne(call: Call, row: SeedRequest, index: number, ctx: SeedContext): Promise<NewPurchaseRequest> {
   const { centers, accounts, period, span } = ctx;
   const cc = centers[row.cc];
-  const totalMinor = row.qty * row.unit * 100;
+  // toMinor knows the currency: 100 cents to a dollar, but a yen has no smaller unit.
+  const unitPriceMinor = call.toMinor(row.unit);
+  const totalMinor = row.qty * unitPriceMinor;
   const submitted = row.status === 'DRAFT' ? null : seedTime(call, addDays(period.start, Math.floor((index * span) / SEED_REQUESTS.length)), index, period.start);
   const createdAt = submitted ?? new Date(call.now.getTime() - 3_600_000);
   const policy = evaluatePolicy({ totalMinor, overBudget: false, categories: row.category ? [row.category] : [], quoteCount: 3, today: call.today }, call.cfg.policy);
@@ -193,7 +195,7 @@ async function seedOne(call: Call, row: SeedRequest, index: number, ctx: SeedCon
     isDemo: true,
   };
   await call.repos.requests.insert(request);
-  const line = { id: call.repos.newId(), requestId: request.id, lineNo: 1, description: row.title, quantity: row.qty, unitPriceMinor: row.unit * 100, vendor: row.vendor, category: row.category ?? null };
+  const line = { id: call.repos.newId(), requestId: request.id, lineNo: 1, description: row.title, quantity: row.qty, unitPriceMinor, vendor: row.vendor, category: row.category ?? null };
   await call.repos.lines.insert(line);
   await seedSteps(call, request, chain, row.status, createdAt);
   if (['ORDERED', 'CLOSED'].includes(row.status)) {
@@ -204,7 +206,7 @@ async function seedOne(call: Call, row: SeedRequest, index: number, ctx: SeedCon
       await call.repos.receipts.insert({ id: call.repos.newId(), poId: po.id, lineId: line.id, quantity: row.qty, receivedAt: createdAt, receivedBy: accounts.finance });
     }
   }
-  await call.audit({ request, eventType: 'DEMO_SEEDED', payload: { status: row.status, total: row.qty * row.unit, currency: 'USD' } });
+  await call.audit({ request, eventType: 'DEMO_SEEDED', payload: { status: row.status, total: row.qty * row.unit, currency: call.cfg.currency } });
   return request;
 }
 
@@ -242,7 +244,7 @@ export async function seedDemoData(call: Call, input: SeedDemoDataInput): Promis
     const row: SeededCostCenter = { id: call.repos.newId(), code: c.code, name: c.name, ownerAccountId: accounts[c.owner], financeAccountId: accounts.finance, isDemo: true };
     await call.repos.costCenters.insert(row);
     await call.repos.costCenters.setGroups(row.id, c.groups);
-    await call.repos.budgets.upsert({ id: call.repos.newId(), costCenterId: row.id, periodStart: period.start, periodEnd: period.end, amountMinor: c.budget * 100, isDemo: true });
+    await call.repos.budgets.upsert({ id: call.repos.newId(), costCenterId: row.id, periodStart: period.start, periodEnd: period.end, amountMinor: call.toMinor(c.budget), isDemo: true });
     centers[c.code] = row;
   }
   const ctx = { centers, accounts, period, span: Math.max(0, daysBetween(period.start, call.today)), poCount: 0 };

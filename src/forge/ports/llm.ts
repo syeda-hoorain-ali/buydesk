@@ -23,8 +23,13 @@ async function forgeChat(request: Prompt): Promise<ChatResponse> {
   return chat(request);
 }
 
-/** Model name; confirm against the list the Forge LLM module reports (spike S7). */
-const MODEL = 'claude-sonnet-4-20250514';
+/**
+ * Model name. Forge retires models over time, and a retired one makes every
+ * explanation fall back to the template, so check this list before a release:
+ * https://developer.atlassian.com/platform/forge/runtime-reference/forge-llms-models/
+ * (claude-sonnet-5-5: not retired before 28 September 2027.)
+ */
+const MODEL = 'claude-sonnet-5-5';
 const TIMEOUT_MS = 20_000;
 
 const SYSTEM = [
@@ -94,9 +99,9 @@ export function createLlmPort({ chat: chatFn = forgeChat }: { chat?: ChatFunctio
         // Race the call against a timer so a slow model cannot use up the 55 s function limit.
         const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('LLM timeout')), TIMEOUT_MS); });
         const reply = await Promise.race([call, timeout]);
-        // Content may also be typed as a plain string; `map?.` then finds no method and the answer counts as empty.
-        const parts = reply?.choices?.[0]?.message?.content as { text: string }[] | undefined;
-        const text = parts?.map?.((c) => c.text).join('') ?? '';
+        // The answer is either plain text or a list of text parts.
+        const content = reply?.choices?.[0]?.message?.content ?? '';
+        const text = typeof content === 'string' ? content : content.map((part) => part.text).join('');
         return text.trim() || null;
       } catch (err) {
         console.warn('LLM explanation unavailable', (err as Error | undefined)?.message);

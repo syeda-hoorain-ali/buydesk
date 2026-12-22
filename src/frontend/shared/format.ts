@@ -435,3 +435,13 @@ export function budgetEffectText(budget: Pick<BudgetView, 'effect'> | null): { l
 export function showsQuoteHint(state: RequestStatus): boolean {
   return state === 'DRAFT' || state === 'CHANGES_REQUESTED';
 }
+
+/**
+ * Status text of one cost center on the dashboard. `remaining` is null when
+ * the cost center has no budget at all; the service then treats every request
+ * as over budget, so it must never read "Within budget".
+ */
+export function budgetStatusText(remaining: number | null | undefined): string {
+  if (remaining === null || remaining === undefined) return '⚠ No budget set';
+  return Number(remaining) < 0 ? '✖ Over budget' : '✔ Within budget';
+}

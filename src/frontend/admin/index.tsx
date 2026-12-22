@@ -265,7 +265,13 @@ const CostCentersStep = ({ initial, currency, period, onSaved, drafts }: StepPro
     'costCenters',
     () => validateCostCenters(rows),
     () => buildCostCentersPayload(rows),
-    onSaved
+    () => {
+      // The server knows these rows now, so removing one must go through the server too.
+      // Match by uid: a row added while the save was running is still unsaved.
+      const sent = new Set(rows.map((r) => r.uid));
+      setRows((prev) => prev.map((r) => (sent.has(r.uid) ? { ...r, saved: true } : r)));
+      onSaved();
+    }
   );
 
   /**
@@ -296,7 +302,7 @@ const CostCentersStep = ({ initial, currency, period, onSaved, drafts }: StepPro
       setRemoveState({ busy: false, error: res.error });
       return;
     }
-    setRows(remaining);
+    setRows(remaining.map((r) => ({ ...r, saved: true }))); // the whole list was just saved
     setRemoving(null);
     setRemoveState({ busy: false, error: null });
     onSaved();

@@ -870,7 +870,7 @@ Approve, Reject, Request changes |
 none
  | 
 CHANGES_REQUESTED | 
-Edit, Resubmit | 
+Edit, Add quote, Resubmit | 
 none | 
 none
  | 

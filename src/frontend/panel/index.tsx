@@ -35,7 +35,7 @@ import type { ReactNode } from 'react';
 import { callService, useService } from '../shared/hooks';
 import { normalizeStatus, outstandingQty, sortApprovals } from '../shared/normalize';
 import { ACTION_META, availableActions, canCompare, deriveViewer } from '../shared/buttons';
-import { buildActionCall, cancelNeedsReason, validateQuote, validateReceipt } from '../shared/actions';
+import { buildActionCall, buildEditFields, cancelNeedsReason, validateEdit, validateQuote, validateReceipt } from '../shared/actions';
 import {
   budgetEffectText,
   commentRequired,
@@ -436,29 +436,14 @@ const EditDialog = ({ status, onDone, onCancel }: RequestDialogProps) => {
   const setRow = (i: number, k: 'quantity' | 'unitPrice' | 'vendor') => (v: string) => setRows((prev) => prev.map((r, idx) => (idx === i ? { ...r, [k]: v } : r)));
 
   const save = async () => {
-    // Validate numbers client-side for fast feedback; the server validates again.
-    for (const r of rows) {
-      if (!Number.isInteger(Number(r.quantity)) || Number(r.quantity) < 1 || !(parseAmount(r.unitPrice) >= 0)) {
-        setFormError('Each line needs a whole quantity of at least 1 and a unit price of 0 or more.');
-        return;
-      }
-    }
-    setFormError(null);
+    const problem = validateEdit(f, rows, Boolean(request.needBy));
+    setFormError(problem);
+    if (problem) return;
     setBusy(true);
     const res = await callService('updateRequest', {
       requestNo: request.requestNo,
       expectedVersion: request.version,
-      fields: {
-        title: f.title.trim(),
-        needBy: f.needBy || undefined,
-        justification: f.justification.trim(),
-        lines: rows.map((r) => ({
-          lineNo: r.lineNo,
-          quantity: Number(r.quantity),
-          unitPrice: parseAmount(r.unitPrice),
-          vendor: r.vendor.trim() || undefined,
-        })),
-      },
+      fields: buildEditFields(f, rows),
     });
     setBusy(false);
     if (res.ok) onDone();

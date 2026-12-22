@@ -554,3 +554,38 @@ test('#13 the admin page form {budget:{period, amount}} sets that period, blank 
   assert.equal(ops.budget, 500);
   assert.equal((await services.saveSettings(as(PRIYA), { step: 'costCenters', payload: cc({ period: 'soon', amount: 1 }) })).error.code, 'VALIDATION');
 });
+
+test('an empty cost center entry is a VALIDATION error, not a crash', async () => {
+  const { services } = await demoInstall();
+  const res = await services.saveSettings(as(PRIYA), { step: 'costCenters', payload: { costCenters: [null] } });
+  assert.equal(res.error.code, 'VALIDATION');
+  assert.match(res.error.message, /costCenters\[0\]\.code/);
+});
+
+test('clearing a line vendor stores "no vendor"', async () => {
+  const { services } = await demoInstall();
+  const { requestNo } = await mayaDraft(services, { vendor: 'Vendor A' });
+  const before = data(await services.getRequestStatus(as(MAYA), { requestNo }));
+  assert.equal(before.request.lines[0].vendor, 'Vendor A');
+  data(await services.updateRequest(as(MAYA), { requestNo, expectedVersion: before.request.version, fields: { lines: [{ lineNo: 1, vendor: '' }] } }));
+  assert.equal(data(await services.getRequestStatus(as(MAYA), { requestNo })).request.lines[0].vendor, null);
+});
+
+test('decideRequest returns the stored version when another write got in between', async () => {
+  const { services, db } = await demoInstall();
+  const requestNo = 'BD-0012'; // seeded PENDING_APPROVAL, waiting for Erin
+  const exec = db.exec;
+  // Right after the decision is recorded, someone else changes the request row.
+  db.exec = async (sql, params) => {
+    const result = await exec.call(db, sql, params);
+    if (/^UPDATE approval_steps/.test(sql)) {
+      db.exec = exec;
+      db.raw.prepare('UPDATE requests SET version = version + 5 WHERE request_no = ?').run(requestNo);
+    }
+    return result;
+  };
+  const decided = data(await services.decideRequest(as(ERIN), { requestNo, decision: 'approve', confirm: true }));
+  const stored = db.raw.prepare('SELECT status, version FROM requests WHERE request_no = ?').get(requestNo);
+  assert.equal(decided.version, stored.version);
+  assert.equal(decided.status, stored.status);
+});

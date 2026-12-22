@@ -57,7 +57,7 @@ async function callJira<T>(request: RequestProductMethod, method: string, path: 
   });
   if (!response.ok) {
     const text = await response.text();
-    const err: JiraError = new Error(`Jira ${method} ${path} failed: ${response.status}`);
+    const err: JiraError = new Error(`Jira ${method} ${path.value} failed: ${response.status}`);
     err.status = response.status;
     err.detail = text.slice(0, 500);
     throw err;

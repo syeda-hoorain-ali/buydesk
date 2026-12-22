@@ -60,7 +60,7 @@ export function availableActions(state: RequestStatus, viewer: Partial<ViewerFla
       if (v.isOpenStepApprover) actions.push('approve', 'reject', 'request_changes');
       break;
     case 'CHANGES_REQUESTED':
-      if (v.isRequester) actions.push('edit', 'resubmit');
+      if (v.isRequester) actions.push('edit', 'add_quote', 'resubmit');
       break;
     case 'APPROVED':
       if (staff) actions.push('create_po');

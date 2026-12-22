@@ -29,6 +29,7 @@ import { buildActionCall } from '../shared/actions';
 import {
   SOURCE_OPTIONS,
   STATE_OPTIONS,
+  budgetStatusText,
   buildFilters,
   chartRows,
   commentRequired,
@@ -102,7 +103,7 @@ const OverviewTab = ({ version }: { version: number }) => {
                   formatMoney(c.spent, currency),
                   formatMoney(c.committed, currency),
                   formatMoney(c.remaining, currency),
-                  Number(c.remaining) < 0 ? '✖ Over budget' : '✔ Within budget',
+                  budgetStatusText(c.remaining),
                 ])
               )}
             />

@@ -3,6 +3,7 @@
  * Pure so it is unit tested. Identity is never in the payload: the resolver
  * takes the caller from the Forge context (architecture contract).
  */
+import { parseAmount } from './format';
 import type { ActionId, RequestStatus, ServiceError, ServiceName, ServicePayload, ServiceResult } from './types';
 
 /** The {ok, data, error} envelope before anything about it has been checked. */
@@ -117,4 +118,47 @@ export function validateReceipt(f: { quantity: string }, outstanding: number): s
   if (!Number.isInteger(q) || q < 1) return 'Enter a whole quantity of at least 1.';
   if (q > outstanding) return `Only ${outstanding} still outstanding on this line.`;
   return null;
+}
+
+/** The Edit dialog's form: everything is text, as typed. */
+export interface EditForm {
+  title: string;
+  needBy: string;
+  justification: string;
+}
+export interface EditLineForm {
+  lineNo: number;
+  quantity: string;
+  unitPrice: string;
+  vendor: string;
+}
+
+/**
+ * Check the Edit dialog before saving, for fast feedback; the server checks again.
+ * @param hadNeedBy the request has a need-by date now (it may be changed, not removed)
+ * @returns the problem, or null when the form can be saved
+ */
+export function validateEdit(form: EditForm, lines: readonly EditLineForm[], hadNeedBy: boolean): string | null {
+  if (hadNeedBy && !form.needBy) return 'A need-by date is required.';
+  const badLine = lines.some((l) => !Number.isInteger(Number(l.quantity)) || Number(l.quantity) < 1 || !(parseAmount(l.unitPrice) >= 0));
+  return badLine ? 'Each line needs a whole quantity of at least 1 and a unit price of 0 or more.' : null;
+}
+
+/**
+ * The `fields` of updateRequest. A cleared vendor is sent as '' (the server
+ * stores "no vendor"). Sending undefined instead would drop the key from the
+ * JSON, and the server would silently keep the old vendor.
+ */
+export function buildEditFields(form: EditForm, lines: readonly EditLineForm[]) {
+  return {
+    title: form.title.trim(),
+    needBy: form.needBy || undefined,
+    justification: form.justification.trim(),
+    lines: lines.map((l) => ({
+      lineNo: l.lineNo,
+      quantity: Number(l.quantity),
+      unitPrice: parseAmount(l.unitPrice),
+      vendor: l.vendor.trim(),
+    })),
+  };
 }

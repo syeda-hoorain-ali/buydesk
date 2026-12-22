@@ -63,3 +63,14 @@ test('removeDemoData deletes demo rows but keeps the append-only audit trail', a
   assert.ok(db.raw.prepare('SELECT COUNT(*) AS n FROM audit_events').get().n > auditBefore);
   assert.equal((await services.removeDemoData(as(MAYA), {})).error.code, 'FORBIDDEN');
 });
+
+test('seed amounts are right in a currency without minor units (JPY)', async () => {
+  const { services } = freshInstall();
+  data(await services.saveSettings(as(PRIYA), { step: 'project', payload: { projectKey: 'BUY', workType: 'Task' } }));
+  data(await services.saveSettings(as(PRIYA), { step: 'currency', payload: { code: 'JPY', periodType: 'quarter' } }));
+  data(await services.seedDemoData(as(PRIYA), {}));
+  const b = data(await services.getBudgetStatus(as(PRIYA), { costCenter: 'DESIGN' }));
+  assert.deepEqual([b.currency, b.budget, b.spent, b.committed], ['JPY', 20000, 11200, 4300]);
+  const bd1 = data(await services.getRequestStatus(as(PRIYA), { requestNo: 'BD-0001' }));
+  assert.equal(bd1.request.lines[0].unitPrice, 300);
+});

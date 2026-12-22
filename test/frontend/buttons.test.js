@@ -16,7 +16,7 @@ test('spec 9.1 button matrix', () => {
   assert.deepEqual(availableActions('PENDING_APPROVAL', requester), ['edit']);
   assert.deepEqual(availableActions('PENDING_APPROVAL', approver), ['approve', 'reject', 'request_changes']);
   assert.deepEqual(availableActions('PENDING_APPROVAL', proc), []);
-  assert.deepEqual(availableActions('CHANGES_REQUESTED', requester), ['edit', 'resubmit']);
+  assert.deepEqual(availableActions('CHANGES_REQUESTED', requester), ['edit', 'add_quote', 'resubmit']);
   assert.deepEqual(availableActions('APPROVED', requester), []);
   assert.ok(availableActions('APPROVED', proc).includes('create_po'));
   assert.ok(availableActions('APPROVED', fin).includes('create_po'));

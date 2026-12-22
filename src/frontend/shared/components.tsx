@@ -44,7 +44,6 @@ export const SourceBadge = ({ source }: { source: EventSource }) => {
   return <Lozenge appearance={meta.appearance}>{meta.label}</Lozenge>;
 };
 
-/** A money amount formatted in the install currency. */
 /**
  * Show a person from a service row (see personOf in format.ts).
  * Prefers the name the server resolved; if only an accountId came back, the UI
@@ -58,6 +57,7 @@ export const Person = ({ row, prefix, fallback = '-' }: { row: object | null; pr
   return <Text>{fallback}</Text>;
 };
 
+/** A money amount formatted in the install currency. */
 export const Money = ({ amount, currency }: { amount: number | string | null | undefined; currency?: string }) => <Text>{formatMoney(amount, currency)}</Text>;
 
 /** Placeholder shown while a resolver call is in flight. */
