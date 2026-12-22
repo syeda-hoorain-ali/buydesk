@@ -19,11 +19,12 @@ Product and technical spec: [`docs/BUYDESK_SPEC.md`](docs/BUYDESK_SPEC.md). Arch
 nvm use            # Node 24 (.nvmrc)
 npm install
 npm test           # domain, db, service and Forge-glue tests (node:test, no network)
-npm run build:manifest   # regenerate manifest.yml from src/forge/actionCatalog.js
+npm run typecheck  # strict TypeScript; Forge refuses to bundle code with type errors
+npm run build:manifest   # regenerate manifest.yml from src/forge/actionCatalog.ts
 forge lint
 ```
 
-`manifest.yml` is generated; edit `scripts/build-manifest.js` and `src/forge/actionCatalog.js`, never the file.
+`manifest.yml` is generated; edit `scripts/build-manifest.js` and `src/forge/actionCatalog.ts`, never the file.
 
 Layers: `src/domain` (pure rules) -> `src/db` + `src/service` (repositories and use cases over injected ports) ->
 `src/forge` (actions, MCP twins, resolver, jobs, Jira/LLM adapters) -> `src/frontend` (UI Kit apps).

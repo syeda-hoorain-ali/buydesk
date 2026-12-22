@@ -15,7 +15,7 @@
  * new values are not touched and not counted. Assignments such as
  * `version = version + 1` are never "already equal", exactly as on MySQL.
  */
-import { createSqliteDb } from '../../src/db/sqliteDb.js';
+import { createSqliteDb } from '../../src/db/sqliteDb.ts';
 
 const DATETIME_LIKE = /^\d{4}-\d{2}-\d{2}[ T]/;
 const STRICT_DATETIME = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(\.\d{1,6})?$/;

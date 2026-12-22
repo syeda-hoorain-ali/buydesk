@@ -1,7 +1,7 @@
 // Run with: npm test   (uses Node's built-in test runner, no extra packages)
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import * as d from '../src/domain/index.js';
+import * as d from '../src/domain/index.ts';
 
 const TODAY = '2026-12-16';
 const NEED_BY = d.addDays(TODAY, 14);

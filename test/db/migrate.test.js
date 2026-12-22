@@ -1,7 +1,7 @@
 // Forge limits schema changes per installation; the migration must ride out the 429 instead of crashing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ensureMigrated, resetMigrationState, MigrationPendingError, isRateLimit } from '../../src/db/migrate.js';
+import { ensureMigrated, resetMigrationState, MigrationPendingError, isRateLimit } from '../../src/db/migrate.ts';
 
 function runnerFailing(times) {
   let calls = 0;

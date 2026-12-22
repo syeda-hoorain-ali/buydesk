@@ -1,8 +1,8 @@
 // Unit tests for the Jira and LLM ports with fake transports (no network).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createJiraPort } from '../../src/forge/ports/jira.js';
-import { createLlmPort, buildComparisonBlock } from '../../src/forge/ports/llm.js';
+import { createJiraPort } from '../../src/forge/ports/jira.ts';
+import { createLlmPort, buildComparisonBlock } from '../../src/forge/ports/llm.ts';
 
 /** Fake requestJira: records calls and answers with the handler's {status, body}. */
 function fakeJira(handler) {

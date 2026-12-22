@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ERIN, MAYA, NEED_BY, PRIYA, TODAY, as, auditRows, data, demoInstall, freshInstall } from './helpers.js';
-import { addDays } from '../../src/domain/index.js';
+import { addDays } from '../../src/domain/index.ts';
 
 /** Install where the admin (PRIYA) plays every demo role, like the live test. */
 async function singleAccountInstall() {

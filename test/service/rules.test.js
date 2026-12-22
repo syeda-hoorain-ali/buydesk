@@ -6,8 +6,8 @@ import assert from 'node:assert/strict';
 import {
   MAYA, OMAR, PRIYA, SANA, STRANGER, NEED_BY, as, auditRows, data, demoInstall, freshInstall, mayaDraft,
 } from './helpers.js';
-import { csvCell, toCsv } from '../../src/service/csv.js';
-import { METHOD_NAMES } from '../../src/service/index.js';
+import { csvCell, toCsv } from '../../src/service/csv.ts';
+import { METHOD_NAMES } from '../../src/service/index.ts';
 
 test('NOT_CONFIGURED: tools refuse and write nothing until setup is complete (FR-29)', async () => {
   const { services, db } = freshInstall();

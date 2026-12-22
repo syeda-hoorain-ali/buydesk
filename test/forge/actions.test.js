@@ -1,8 +1,8 @@
 // The caller's identity must come only from the platform context (second argument).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { callerFromContext, pickDeclaredInputs, handlers, mcpHandlers, setServicesLoader } from '../../src/forge/actions.js';
-import { ACTIONS } from '../../src/forge/actionCatalog.js';
+import { callerFromContext, pickDeclaredInputs, handlers, mcpHandlers, setServicesLoader } from '../../src/forge/actions.ts';
+import { ACTIONS } from '../../src/forge/actionCatalog.ts';
 
 test('identity comes only from context.principal.accountId', () => {
   assert.equal(callerFromContext({ principal: { accountId: 'abc' } }), 'abc');
@@ -19,8 +19,8 @@ test('undeclared inputs are dropped (accountId, context, source, ...)', () => {
 });
 
 // ---- End-to-end through the real exported handlers with a stubbed service ----
-import { MCP_ACTIONS } from '../../src/forge/actionCatalog.js';
-import { METHOD_NAMES } from '../../src/service/index.js';
+import { MCP_ACTIONS } from '../../src/forge/actionCatalog.ts';
+import { METHOD_NAMES } from '../../src/service/index.ts';
 
 test('every handler (agent and MCP twin) maps to a real service method', () => {
   for (const a of [...ACTIONS, ...MCP_ACTIONS]) {

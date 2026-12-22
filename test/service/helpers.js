@@ -3,8 +3,8 @@
  * Not a test file itself (name does not end in .test.js).
  */
 import { createMysqlLikeDb } from '../db/mysqlLikeDb.js';
-import { createServices } from '../../src/service/index.js';
-import { addDays } from '../../src/domain/index.js';
+import { createServices } from '../../src/service/index.ts';
+import { addDays } from '../../src/domain/index.ts';
 
 /**
  * A fake but correctly SHAPED Atlassian account id ("<prefix>:<uuid>"); the

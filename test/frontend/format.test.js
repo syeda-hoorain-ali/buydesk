@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import {
   buildFilters, chartRows, commentRequired, describeAction, describeError, formatDate, formatMoney,
   parseAmount, sourceMeta, stateMeta, stepStatusText,
-} from '../../src/frontend/shared/format.js';
-import { buildActionCall, cancelNeedsReason, toResult, validateQuote, validateReceipt } from '../../src/frontend/shared/actions.js';
-import { normalizeStatus, outstandingQty, sortApprovals } from '../../src/frontend/shared/normalize.js';
+} from '../../src/frontend/shared/format.ts';
+import { buildActionCall, cancelNeedsReason, toResult, validateQuote, validateReceipt } from '../../src/frontend/shared/actions.ts';
+import { normalizeStatus, outstandingQty, sortApprovals } from '../../src/frontend/shared/normalize.ts';
 
 test('formatMoney formats currency and handles blanks', () => {
   assert.equal(formatMoney(1250, 'USD', 'en-US'), '$1,250.00');
@@ -111,7 +111,7 @@ test('cancel sends the reason, required only for APPROVED/ORDERED', () => {
 });
 
 test('personOf prefers server names and falls back to the accountId', async () => {
-  const { personOf } = await import('../../src/frontend/shared/format.js');
+  const { personOf } = await import('../../src/frontend/shared/format.ts');
   assert.deepEqual(personOf({ approverName: 'Omar', approver: { accountId: 'a1', displayName: null } }, 'approver'), { name: 'Omar', accountId: 'a1' });
   assert.deepEqual(personOf({ requester: { accountId: 'r1', displayName: 'Maya' } }, 'requester'), { name: 'Maya', accountId: 'r1' });
   assert.deepEqual(personOf({ actor: 'acc-9' }, 'actor'), { name: null, accountId: 'acc-9' });
@@ -122,7 +122,7 @@ test('personOf prefers server names and falls back to the accountId', async () =
 // Live test: the match block showed "Ordered US$1.00, Received US$1.00" for
 // quantity 1 of a US$2,000 line. Quantities are unit counts, values are money.
 test('match block keeps quantities as units and values as money', async () => {
-  const { formatQuantity, matchTexts } = await import('../../src/frontend/shared/format.js');
+  const { formatQuantity, matchTexts } = await import('../../src/frontend/shared/format.ts');
   assert.equal(formatQuantity(1), '1 unit');
   assert.equal(formatQuantity(12), '12 units');
   assert.equal(formatQuantity(null), '-');
@@ -134,7 +134,7 @@ test('match block keeps quantities as units and values as money', async () => {
 });
 
 test('budget effect label follows the service effect; quote hint only while editable', async () => {
-  const { budgetEffectText, showsQuoteHint } = await import('../../src/frontend/shared/format.js');
+  const { budgetEffectText, showsQuoteHint } = await import('../../src/frontend/shared/format.ts');
   assert.equal(budgetEffectText({ effect: 'pending' }).label, 'Remaining after this request');
   assert.match(budgetEffectText({ effect: 'included' }).label, /included/);
   assert.equal(budgetEffectText({ effect: 'none' }), null);

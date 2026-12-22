@@ -2,7 +2,7 @@
 
 The UI (`src/frontend/**`) calls `invoke('<serviceMethod>', payload)` and expects `{ok:true,data}` or `{ok:false,error:{code,message}}`.
 The architecture contract names methods but not response shapes, so these are the shapes the UI reads. Missing optional fields
-render empty states (see `src/frontend/shared/normalize.js`). All money is DECIMAL in the install currency; add `currency` (ISO code) to each response.
+render empty states (see `src/frontend/shared/normalize.ts`). All money is DECIMAL in the install currency; add `currency` (ISO code) to each response.
 
 ## 1. getRequestStatus (panel) — needs `issueKey`
 - **Payload:** the panel only knows the Jira issue key, so it sends `{issueKey}` (not `requestNo`). Please accept `issueKey` OR `requestNo`.
@@ -84,7 +84,7 @@ The panel does not yet expose add/remove line buttons (only edit of existing lin
 - Budgets are per period: `saveSettings` step `costCenters` takes `budget` (current period, or `{period, amount}`) and/or
   `budgets:[{period, amount}]`; `getSettings` returns `budgets` history (see section 6). (Resolved.)
 - Manifest: resolved. `jira:issuePanel`, `jira:globalPage` and `jira:adminPage` point at the `panel-ui`, `page-ui` and `admin-ui`
-  resources built from `src/frontend/*/index.jsx`, each with a resolver. Chart components (`StackBarChart`) require a recent `@forge/react`.
+  resources built from `src/frontend/*/index.tsx`, each with a resolver. Chart components (`StackBarChart`) require a recent `@forge/react`.
 - The panel is hidden by label only if the manifest uses a `displayConditions` / JQL-style condition; otherwise it renders the "Not a BuyDesk request" empty state.
 
 ## 6. Service changes from the review (service layer, Dec 2026)

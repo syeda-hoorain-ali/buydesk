@@ -1,13 +1,13 @@
 // Repository tests against in-memory SQLite (node:sqlite). Run with: npm test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createSqliteDb } from '../../src/db/sqliteDb.js';
-import { createRepos } from '../../src/db/index.js';
-import { SQLITE_SCHEMA } from '../../src/db/schema.sqlite.js';
-import { MYSQL_SCHEMA } from '../../src/db/schema.mysql.js';
-import { createForgeDb } from '../../src/db/forgeDb.js';
-import { runMigrations } from '../../src/db/migrate.js';
-import { fromDbTime, isDuplicateKeyError, startOfNextDay, toDbTime } from '../../src/db/port.js';
+import { createSqliteDb } from '../../src/db/sqliteDb.ts';
+import { createRepos } from '../../src/db/index.ts';
+import { SQLITE_SCHEMA } from '../../src/db/schema.sqlite.ts';
+import { MYSQL_SCHEMA } from '../../src/db/schema.mysql.ts';
+import { createForgeDb } from '../../src/db/forgeDb.ts';
+import { runMigrations } from '../../src/db/migrate.ts';
+import { fromDbTime, isDuplicateKeyError, startOfNextDay, toDbTime } from '../../src/db/port.ts';
 import { assertDatetimeParam, changedRowsUpdate, createMysqlLikeDb } from './mysqlLikeDb.js';
 
 const NOW = new Date('2026-12-16T10:00:00.000Z');

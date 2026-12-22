@@ -24,17 +24,17 @@ Nothing was deployed or installed. All Forge behaviour is checked only against d
 ## Spikes to verify on the dev site (from spec 12.3, plus new ones)
 | # | Check | If it fails |
 |---|---|---|
-| S1 | Rovo/MCP action receives the caller at `context.principal.accountId` (second handler argument). Both the agent and MCP twins rely on it. | Handlers return FORBIDDEN for everyone: adjust `callerFromContext` in `src/forge/actions.js`. |
+| S1 | Rovo/MCP action receives the caller at `context.principal.accountId` (second handler argument). Both the agent and MCP twins rely on it. | Handlers return FORBIDDEN for everyone: adjust `callerFromContext` in `src/forge/actions.ts`. |
 | S2 | External MCP client connects to `https://mcp.atlassian.com/forge/<appId>` and lists the 7 `-mcp` tools after admin enablement | Demo MCP through a Rovo Studio agent |
 | S3 | Jira-only app has no Confluence connection error | keep Jira the only product |
 | S4 | Forge SQL storage limits | keep rows small (raw text capped) |
 | S5 | `app.rovo`, skills and `llm` module lint/deploy | agent works prompt-only; skills are optional |
 | S6 | `StackBarChart` renders in the global page | table fallback is already shown beside it |
-| S7 | Forge LLM billing/quota; model name in `src/forge/ports/llm.js` | deterministic template rationale already falls back |
+| S7 | Forge LLM billing/quota; model name in `src/forge/ports/llm.ts` | deterministic template rationale already falls back |
 | S8 | `jira:adminPage` with a resolver works | move settings to a global page tab |
 | S9 | Issue panel gets the issue key via `useProductContext()` | read from context another way |
-| S11 | TiDB accepts: half-open DATETIME ranges, `ADD COLUMN IF NOT EXISTS` (migration v002), time-based `seq` BIGINT in JSON | adjust `src/db/schema.mysql.js` / repos |
-| S12 | `POST /rest/api/3/permissions/check` (ADMINISTER, BROWSE_PROJECTS) works with scope `read:permission:jira` | admin/browse checks fail closed: adjust `src/forge/ports/jira.js` |
+| S11 | TiDB accepts: half-open DATETIME ranges, `ADD COLUMN IF NOT EXISTS` (migration v002), time-based `seq` BIGINT in JSON | adjust `src/db/schema.mysql.ts` / repos |
+| S12 | `POST /rest/api/3/permissions/check` (ADMINISTER, BROWSE_PROJECTS) works with scope `read:permission:jira` | admin/browse checks fail closed: adjust `src/forge/ports/jira.ts` |
 | S13 | Forge SQL has no multi-statement transactions (assumed): writes are ordered child-first with a repair job | switch to transactions if available |
 | S14 | Rovo asks the user to confirm UPDATE/CREATE actions on its own | rely on the prompt + `confirm: true` only |
 

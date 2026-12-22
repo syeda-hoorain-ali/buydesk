@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { ACTIONS, MCP_ACTIONS, MCP_TOOL_KEYS } from '../../src/forge/actionCatalog.js';
+import { ACTIONS, MCP_ACTIONS, MCP_TOOL_KEYS } from '../../src/forge/actionCatalog.ts';
 
 test('12 agent actions, 7 MCP twins, 7 MCP tools', () => {
   assert.equal(ACTIONS.length, 12);
@@ -45,9 +45,9 @@ test('manifest scopes: read:permission:jira (permission checks) and no read:grou
   assert.ok(!scopes.includes('read:group:jira'));
 });
 
-test('every action and MCP twin handler is exported by src/forge/index.js', () => {
+test('every action and MCP twin handler is exported by src/forge/index.ts', () => {
   // Read the source instead of importing it: importing would start the Forge runtime.
-  const source = readFileSync(new URL('../../src/forge/index.js', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../../src/forge/index.ts', import.meta.url), 'utf8');
   const exported = new Set([...source.matchAll(/export const (\w+)\s*=/g)].map((m) => m[1]));
   for (const a of [...ACTIONS, ...MCP_ACTIONS]) assert.ok(exported.has(a.method), `${a.method} is not exported`);
   // The manifest function handlers must point at the same names.

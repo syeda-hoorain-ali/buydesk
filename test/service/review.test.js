@@ -10,9 +10,9 @@ import {
   ERIN, MAYA, NEED_BY, OMAR, PRIYA, SANA, STRANGER, accountId, addJourneyQuotes, as, auditRows, data, demoInstall,
   fakeJira, fakeLlm, freshInstall, mayaDraft,
 } from './helpers.js';
-import { createServices } from '../../src/service/index.js';
-import { isAccountId, validateCtx } from '../../src/service/call.js';
-import { createSqliteDb } from '../../src/db/sqliteDb.js';
+import { createServices } from '../../src/service/index.ts';
+import { isAccountId, validateCtx } from '../../src/service/call.ts';
+import { createSqliteDb } from '../../src/db/sqliteDb.ts';
 
 const FIONA = accountId(8); // finance account of the ENG cost center only
 const MIN = 60_000;

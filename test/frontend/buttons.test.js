@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { availableActions, canCompare, deriveViewer } from '../../src/frontend/shared/buttons.js';
-import { parseList, setupProgress, validateCostCenters, validateCurrencyStep, validatePolicyStep, validateProjectStep, validateRolesStep, buildPolicyPayload } from '../../src/frontend/shared/adminForm.js';
+import { availableActions, canCompare, deriveViewer } from '../../src/frontend/shared/buttons.ts';
+import { parseList, setupProgress, validateCostCenters, validateCurrencyStep, validatePolicyStep, validateProjectStep, validateRolesStep, buildPolicyPayload } from '../../src/frontend/shared/adminForm.ts';
 
 const requester = { isRequester: true };
 const approver = { isOpenStepApprover: true };
@@ -85,7 +85,7 @@ test('setupProgress lists missing steps', () => {
 });
 
 test('admin payloads: cleared optionals are "", budget carries its period, preview needs > 0, seed accounts', async () => {
-  const f = await import('../../src/frontend/shared/adminForm.js');
+  const f = await import('../../src/frontend/shared/adminForm.ts');
   const cc = f.buildCostCentersPayload([{ code: ' design ', name: 'Design ', ownerAccountId: 'o1', financeAccountId: '', groups: 'a, b', budget: '12,000', period: '2027-Q1' }]);
   assert.deepEqual(cc, { costCenters: [{ code: 'DESIGN', name: 'Design', ownerAccountId: 'o1', financeAccountId: '', groups: ['a', 'b'], budget: { period: '2027-Q1', amount: 12000 } }] });
   assert.equal(f.buildCostCentersPayload([{ code: 'X', name: 'X', ownerAccountId: 'o', groups: '', budget: '1' }]).costCenters[0].budget.period, '');

@@ -7,8 +7,8 @@ import assert from 'node:assert/strict';
 import {
   ERIN, MAYA, OMAR, PRIYA, SANA, as, auditRows, data, demoInstall, mayaDraft,
 } from './helpers.js';
-import { REPAIR_PAGE } from '../../src/service/jobs.js';
-import { AUDIT_EXPORT_MAX_BYTES } from '../../src/service/read.js';
+import { REPAIR_PAGE } from '../../src/service/jobs.ts';
+import { AUDIT_EXPORT_MAX_BYTES } from '../../src/service/read.ts';
 
 const MIN = 60_000;
 

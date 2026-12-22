@@ -3,11 +3,11 @@
 // demo-mode payload. The admin payload builders must keep the typed text.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildFilters, dateOrEmpty, errorReasons, submitChecks } from '../../src/frontend/shared/format.js';
-import { normalizeStatus } from '../../src/frontend/shared/normalize.js';
+import { buildFilters, dateOrEmpty, errorReasons, submitChecks } from '../../src/frontend/shared/format.ts';
+import { normalizeStatus } from '../../src/frontend/shared/normalize.ts';
 import {
   DEMO_MODE_LABEL, buildCostCentersPayload, buildDemoModePayload, buildRolesPayload, currentPeriodLabel,
-} from '../../src/frontend/shared/adminForm.js';
+} from '../../src/frontend/shared/adminForm.ts';
 
 test('dateOrEmpty keeps real dates only, so empty From/To filters stay empty', () => {
   assert.equal(dateOrEmpty('2026-12-01'), '2026-12-01');

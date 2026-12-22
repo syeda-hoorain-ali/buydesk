@@ -10,16 +10,16 @@ Tests: `npm test` (node:test, `test/**/*.test.js`). Never commit secrets; no ext
 3. `src/forge/*` Forge glue: real ports (Forge SQL, Jira via `asApp().requestJira`, `@forge/llm`), action handlers, resolvers, scheduled jobs.
 4. `src/frontend/*` UI Kit apps (issue panel, global page, admin page) talk to resolvers with `invoke()`.
 
-## db port (src/db/port.js documents it)
+## db port (src/db/port.ts documents it)
 ```
 db.query(sql, params) -> Promise<object[]>      // SELECT, rows as plain objects
 db.exec(sql, params)  -> Promise<{affectedRows}>// INSERT/UPDATE/DELETE
 ```
-Adapters: `src/db/forgeDb.js` (Forge SQL: `sql.prepare(q).bindParams(...p).execute()`; DML result is `rows` as UpdateQueryResponse with `affectedRows`),
-and `src/db/sqliteDb.js` (node:sqlite `DatabaseSync`, tests only, never imported by Forge code paths).
+Adapters: `src/db/forgeDb.ts` (Forge SQL: `sql.prepare(q).bindParams(...p).execute()`; DML result is `rows` as UpdateQueryResponse with `affectedRows`),
+and `src/db/sqliteDb.ts` (node:sqlite `DatabaseSync`, tests only, never imported by Forge code paths).
 SQL must be portable between MySQL (TiDB) and SQLite: plain SELECT/INSERT/UPDATE/DELETE with `?`, no vendor functions,
 no AUTO_INCREMENT (generate ids in code with `crypto.randomUUID()`), BIGINT money, DATETIME/DATE stored as ISO strings in tests.
-DDL is kept per dialect in `src/db/schema.mysql.js` and `src/db/schema.sqlite.js`, one ordered list of `{name, sql}` each, all idempotent.
+DDL is kept per dialect in `src/db/schema.mysql.ts` and `src/db/schema.sqlite.ts`, one ordered list of `{name, sql}` each, all idempotent.
 Forge SQL transaction support is UNVERIFIED: do not rely on multi-statement transactions. Use optimistic concurrency
 (`UPDATE requests SET ..., version = version + 1 WHERE id = ? AND version = ?`, check `affectedRows`) and write the audit row last.
 Request/PO numbers come from a `counters` table with a compare-and-swap: read the value, then
@@ -33,7 +33,7 @@ Migrations are append-only `{name, sql}` entries (v001 tables, v002 line idempot
 v003 `cost_centers.is_active`). Cost centers are never hard-deleted by the admin page: removal sets `is_active = 0` and
 drops their `cost_center_groups` rows; `costCenters.list()` returns active ones, `listAll()` all of them.
 
-## Ports injected into services (src/service/ports.js documents them)
+## Ports injected into services (src/service/ports.ts documents them)
 ```
 jira = { createIssue({projectKey, workType, summary, labels, description}) -> {key},
          setStateLabel(issueKey, state), addComment(issueKey, text, mentionAccountId?),
@@ -47,7 +47,7 @@ llm  = { explainQuotes(rankedJson) -> string | null }     // null on any failure
 clock= { now() -> Date }
 ```
 
-## Service API (src/service/index.js exports `createServices({db, jira, llm, clock})`)
+## Service API (src/service/index.ts exports `createServices({db, jira, llm, clock})`)
 Every method: `(ctx, input) -> Promise<{ok:true, data} | {ok:false, error:{code,message}}>` and NEVER throws for expected
 failures. `ctx = {accountId, source: 'rovo'|'mcp'|'panel', clientLabel?}` and accountId is the only identity used; it must look
 like an Atlassian account id. The identity `{accountId:'system', source:'system'}` is RESERVED: only the job methods get it,
@@ -83,7 +83,7 @@ Budgets are stored per cost center and period (`quarter` or `month`); an empty p
 forward. Every cost center needs at least one budget (admin setup); a request whose period has no budget at all counts as
 over budget by its full amount (Finance step + override note, warning BUDGET_NOT_SET). Over budget at the last approval
 inserts a Finance step (as `waiting`, BEFORE the decision is recorded).
-Budget views: the dashboard, `getBudgetStatus` and the issue panel (`requestView` -> `panelBudget` in src/service/budget.js)
+Budget views: the dashboard, `getBudgetStatus` and the issue panel (`requestView` -> `panelBudget` in src/service/budget.ts)
 all compute the LIVE figures of a cost center and period with nothing excluded, so they always agree. `excludeRequestNo` is
 only for policy/approval maths (`evaluateRequest`, `impactOf`: "would this request fit?"), never for displayed figures. The
 panel adds `effect`: `pending` (DRAFT/CHANGES_REQUESTED, deducted once in `after`), `included` (already in committed/spent,
@@ -96,7 +96,7 @@ Rate limit: 30 write calls per account per 10 minutes -> RATE_LIMITED, counted f
 (refused writes count too; no extra state table).
 Authorization matrix: spec section 11.1; segregation of duties: 11.2. Audit event on every state change, decision, quote add, setting change, refused attempt.
 
-## Resolver contract (src/forge/resolvers.js, used by all UI Kit apps)
+## Resolver contract (src/forge/resolvers.ts, used by all UI Kit apps)
 `invoke('<name>', payload)` where `<name>` equals the service method name above, plus `whoAmI` -> `{accountId, isAdmin}`.
 Resolvers pass `context.accountId` and `source:'panel'`; they never read identity from the payload.
 UI Kit apps reach issue context through `useProductContext()` from `@forge/react` (issue key at `extension.issue.key`).
