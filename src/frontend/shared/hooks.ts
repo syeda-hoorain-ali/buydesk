@@ -37,14 +37,16 @@ export async function callService<K extends ServiceName>(name: K, payload: Servi
  * Load a resolver on mount and whenever `depsKey` changes.
  *
  * @param name resolver name
- * @param payload request payload (re-sent on reload)
+ * @param payload request payload (re-sent on reload), or null while a needed
+ *   value is not known yet: nothing is sent and the state stays 'loading'
  * @param depsKey change this string to force a reload
  */
-export function useService<K extends ServiceName>(name: K, payload: ServicePayload, depsKey = ''): ServiceState<ServiceResponses[K]> & { reload: () => Promise<void> } {
+export function useService<K extends ServiceName>(name: K, payload: ServicePayload | null, depsKey = ''): ServiceState<ServiceResponses[K]> & { reload: () => Promise<void> } {
   const [state, setState] = useState<ServiceState<ServiceResponses[K]>>({ status: 'loading', data: null, error: null });
-  const payloadKey = JSON.stringify(payload || {});
+  const payloadKey = JSON.stringify(payload);
 
   const load = useCallback(async () => {
+    if (payloadKey === 'null') return; // not ready to ask yet
     // Keep old data on screen during a reload so the UI does not flicker.
     setState((prev) => ({ ...prev, status: prev.data ? 'ready' : 'loading', error: null }));
     const res = await callService(name, JSON.parse(payloadKey));

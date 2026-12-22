@@ -587,8 +587,8 @@ const App = () => {
   const [actionError, setActionError] = useState<ServiceError | null>(null);
   const [pickedQuote, setPickedQuote] = useState<{ label: string; value: string } | null>(null);
 
-  // Wait for the context before calling the resolver (issueKey is undefined at first).
-  const res = useService('getRequestStatus', { issueKey: issueKey || '' }, `${issueKey}-${version}`);
+  // issueKey is undefined until Jira delivers the context; null makes useService wait for it.
+  const res = useService('getRequestStatus', issueKey ? { issueKey } : null, `${issueKey}-${version}`);
 
   useEffect(() => {
     callService('whoAmI', {}).then((r) => {
