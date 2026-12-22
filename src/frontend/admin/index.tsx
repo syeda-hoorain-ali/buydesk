@@ -257,8 +257,11 @@ const CostCentersStep = ({ initial, currency, period, onSaved, drafts }: StepPro
       saved: c.saved !== false,
     }))
   );
-  // Index of a saved row the admin asked to remove (waits for confirmation).
-  const [removing, setRemoving] = useState<number | null>(null);
+  // uid of a saved row the admin asked to remove (waits for confirmation). Not its
+  // index: after `await`, UI Kit may render between two state updates, and an index
+  // would then point past the end of the shortened list and crash the page.
+  const [removing, setRemoving] = useState<string | null>(null);
+  const removingRow = rows.find((r) => r.uid === removing);
   const [removeState, setRemoveState] = useState<{ busy: boolean; error: ServiceError | null }>({ busy: false, error: null });
   const setRow = (i: number, k: Exclude<keyof CostCenterRow, 'uid' | 'saved'>) => (v: string) => setRows((prev) => prev.map((r, idx) => (idx === i ? { ...r, [k]: v } : r)));
   const s = useStepSave(
@@ -280,17 +283,16 @@ const CostCentersStep = ({ initial, currency, period, onSaved, drafts }: StepPro
    * list straight away: the server deactivates every code that is missing.
    * (Deactivated cost centers keep their history; no request is deleted.)
    */
-  const removeRow = (i: number) => {
-    // `!`: i is the index of the rendered row whose button was clicked.
-    if (!rows[i]!.saved) {
-      setRows((prev) => prev.filter((_, idx) => idx !== i));
+  const removeRow = (row: CostCenterRow) => {
+    if (!row.saved) {
+      setRows((prev) => prev.filter((r) => r.uid !== row.uid));
       return;
     }
     setRemoveState({ busy: false, error: null });
-    setRemoving(i);
+    setRemoving(row.uid);
   };
   const confirmRemove = async () => {
-    const remaining = rows.filter((_, idx) => idx !== removing);
+    const remaining = rows.filter((r) => r.uid !== removing);
     const errors = validateCostCenters(remaining);
     if (errors.length) {
       setRemoveState({ busy: false, error: { code: 'VALIDATION', message: `Fix the other cost centers first: ${errors.join(' ')}` } });
@@ -340,7 +342,7 @@ const CostCentersStep = ({ initial, currency, period, onSaved, drafts }: StepPro
           <Field label="Jira groups (comma separated)" value={r.groups} onChange={setRow(i, 'groups')} help="Members of these groups default to this cost center." />
           {rows.length > 1 ? (
             <Inline>
-              <Button appearance="subtle" onClick={() => removeRow(i)}>
+              <Button appearance="subtle" onClick={() => removeRow(r)}>
                 Remove cost center {i + 1}
               </Button>
             </Inline>
@@ -351,11 +353,10 @@ const CostCentersStep = ({ initial, currency, period, onSaved, drafts }: StepPro
         <Button onClick={() => setRows((prev) => [...prev, blankCenter(period)])}>Add cost center</Button>
       </Inline>
       <SaveBar onSave={s.save} busy={s.busy} saved={s.saved} error={s.error} errors={s.errors} />
-      {/* `!` below: `removing` is always the index of a row that still exists. */}
-      {removing !== null ? (
+      {removingRow ? (
         <ConfirmModal
           summary={{
-            title: `Remove cost center ${rows[removing]!.code || removing + 1}?`,
+            title: `Remove cost center ${removingRow.code || rows.indexOf(removingRow) + 1}?`,
             lines: [
               'Effect: the cost center is deactivated now and can no longer be chosen for new requests.',
               'Existing requests and their history are kept. Other unsaved edits on this tab are saved too.',
