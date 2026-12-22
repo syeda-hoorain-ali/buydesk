@@ -43,6 +43,9 @@ test('golden journey: Maya drafts, Omar and Sana approve, Priya orders, Sana rec
   assert.equal(cmp.cheaper.vendor, 'Vendor B');
   assert.equal(cmp.premiumPct, 5.9);
   assert.equal(cmp.rationaleSource, 'llm');
+  // Correct differences are facts too: C costs 300 more than the recommended A and is 7 days faster.
+  llm.text = 'Vendor C costs 300 more than Vendor A (4.8 percent) but arrives 7 days sooner.';
+  assert.equal(data(await services.compareQuotes(as(MAYA, 'rovo'), { requestNo: 'BD-0016' })).rationaleSource, 'llm');
   // A rationale with an invented number is rejected and replaced by the template.
   llm.text = 'Vendor A is best, saving 9,999.';
   const fallback = data(await services.compareQuotes(as(MAYA, 'rovo'), { requestNo: 'BD-0016' }));

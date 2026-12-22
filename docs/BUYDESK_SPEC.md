@@ -865,12 +865,12 @@ none |
 none
  | 
 PENDING_APPROVAL | 
-Edit (resets approvals) | 
+Edit (resets approvals), Cancel (withdraws) | 
 Approve, Reject, Request changes | 
 none
  | 
 CHANGES_REQUESTED | 
-Edit, Add quote, Resubmit | 
+Edit, Add quote, Resubmit, Cancel (withdraws) | 
 none | 
 none
  | 

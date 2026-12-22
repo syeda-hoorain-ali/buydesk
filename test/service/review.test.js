@@ -589,3 +589,23 @@ test('decideRequest returns the stored version when another write got in between
   assert.equal(decided.version, stored.version);
   assert.equal(decided.status, stored.status);
 });
+
+test('justification stays off the order line and reaches the Jira work item', async () => {
+  const { services, jira } = await demoInstall();
+  const { requestNo, issueKey } = await mayaDraft(services, { justification: 'Two new starters' });
+  const { request } = data(await services.getRequestStatus(as(MAYA), { requestNo }));
+  assert.equal(request.lines[0].description, '5 laptops');
+  assert.equal(request.justification, 'Two new starters');
+  assert.equal(jira.issues.get(issueKey).description, '5 laptops (Justification: Two new starters)');
+});
+
+test('the requester can withdraw a request that waits for approval or was sent back', async () => {
+  const { services } = await demoInstall();
+  for (const sendBack of [false, true]) {
+    const { requestNo } = await mayaDraft(services, { quantity: 1, unitPrice: 100 });
+    data(await services.submitRequest(as(MAYA), { requestNo, confirm: true }));
+    if (sendBack) data(await services.decideRequest(as(OMAR), { requestNo, decision: 'request_changes', comment: 'Fix it', confirm: true }));
+    assert.equal((await services.cancelRequest(as(OMAR), { requestNo })).error.code, 'FORBIDDEN');
+    assert.equal(data(await services.cancelRequest(as(MAYA), { requestNo })).status, 'CANCELLED');
+  }
+});

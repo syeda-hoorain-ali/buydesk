@@ -60,3 +60,11 @@ test('add-request-line accepts an optional clientRequestId (FR-27)', () => {
   assert.equal(entry.inputs.clientRequestId.type, 'string');
   assert.equal(entry.inputs.clientRequestId.required, false);
 });
+
+test('draft-request: Rovo has a separate justification, the MCP twin has clientLabel', () => {
+  const rovo = ACTIONS.find((a) => a.key === 'draft-request').inputs;
+  const mcp = MCP_ACTIONS.find((a) => a.key === 'draft-request-mcp').inputs;
+  assert.ok(rovo.justification && !rovo.clientLabel);
+  assert.ok(mcp.clientLabel && !mcp.justification);
+  assert.match(rovo.description.description, /Not the reason/);
+});

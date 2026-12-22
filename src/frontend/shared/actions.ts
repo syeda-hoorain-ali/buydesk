@@ -36,7 +36,7 @@ export function toResult(raw: unknown): ServiceResult<unknown> {
 /**
  * Cancelling a request that was already approved or ordered is a Finance/admin
  * decision and the service requires a written reason for it (spec 11.1).
- * Draft cancellations (the requester withdrawing) need no reason.
+ * A requester withdrawing their own request before approval needs no reason.
  *
  * @param state current request state
  * @returns true when the cancel dialog must ask for a reason

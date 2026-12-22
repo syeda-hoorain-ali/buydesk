@@ -60,11 +60,11 @@ export function fakeJira() {
     next: 1,
     count(method) { jira.calls[method] = (jira.calls[method] ?? 0) + 1; },
     check() { if (jira.failing) throw new Error('Jira is down'); },
-    async createIssue({ projectKey, summary, labels }) {
+    async createIssue({ projectKey, summary, labels, description }) {
       jira.count('createIssue');
       jira.check();
       const key = `${projectKey}-${jira.next++}`;
-      jira.issues.set(key, { summary, labels: new Set(labels), comments: [] });
+      jira.issues.set(key, { summary, description, labels: new Set(labels), comments: [] });
       if (jira.failAfterCreate) throw new Error('Jira timed out');
       return { key };
     },

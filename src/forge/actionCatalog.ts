@@ -66,7 +66,7 @@ export const ACTIONS = [
     description: 'Creates a draft purchase request and Jira work item. Returns total, policy result and budget impact.',
     inputs: {
       title: s('Short name of what is being bought.', true),
-      description: s('What is needed and why, including any business justification.', true),
+      description: s('The item or service being bought, as it should read on the order line. Not the reason.', true),
       quantity: i('Number of units.', true),
       unitPrice: n('Price per unit in the install currency.', true),
       needBy: s('Need-by date as YYYY-MM-DD.', true),
@@ -74,7 +74,7 @@ export const ACTIONS = [
       costCenter: s('Cost center code or name. Omit to use the requester default.'),
       category: s('Optional category such as Software or Hardware.'),
       clientRequestId: s('Caller-chosen id; sending it again returns the same draft.'),
-      clientLabel: s('Name of the calling client, for example Claude Code. Informational only.'),
+      justification: s('Why it is needed: the business reason, if the person gave one.'),
     },
   },
   {
@@ -180,6 +180,22 @@ export interface McpActionEntry extends Omit<ActionEntry, 'method'> {
 }
 
 /**
+ * draft-request as MCP clients see it. An action has at most 10 inputs, so the
+ * MCP twin has room for clientLabel (which tool is calling, for the audit
+ * trail) but not for a separate justification: there, both go in description.
+ * The Rovo agent has no use for clientLabel and gets justification instead.
+ */
+function mcpInputs(entry: ActionEntry): ActionEntry['inputs'] {
+  if (entry.key !== 'draft-request') return entry.inputs;
+  const { justification: _rovoOnly, ...rest } = entry.inputs;
+  return {
+    ...rest,
+    description: s('What is needed and why, including any business justification.', true),
+    clientLabel: s('Name of the calling client, for example Claude Code. Informational only.'),
+  };
+}
+
+/**
  * MCP twins: every `mcp: true` action is registered a second time under
  * "<key>-mcp" with its own handler that hard-codes source 'mcp'. The Rovo agent
  * uses the plain keys; the rovo:mcp module lists only the twins. This way the
@@ -191,6 +207,7 @@ export const MCP_ACTIONS: readonly McpActionEntry[] = ACTIONS.filter((a) => a.mc
   method: `${a.method}Mcp`, // the exported handler / manifest function name
   serviceMethod: a.method, // the service method that does the work
   name: `${a.name} (MCP)`,
+  inputs: mcpInputs(a),
 }));
 
 /** Keys exposed through the rovo:mcp module (read and prepare only). */

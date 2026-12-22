@@ -107,7 +107,8 @@ test('cancel sends the reason, required only for APPROVED/ORDERED', () => {
   assert.deepEqual(buildActionCall('cancel', 'BD-1', { comment: ' budget cut ' }).payload, { requestNo: 'BD-1', confirm: true, reason: 'budget cut' });
   assert.equal(cancelNeedsReason('APPROVED'), true);
   assert.equal(cancelNeedsReason('ORDERED'), true);
-  assert.equal(cancelNeedsReason('DRAFT'), false);
+  // The requester withdrawing before approval needs no reason.
+  for (const s of ['DRAFT', 'PENDING_APPROVAL', 'CHANGES_REQUESTED']) assert.equal(cancelNeedsReason(s), false);
 });
 
 test('personOf prefers server names and falls back to the accountId', async () => {

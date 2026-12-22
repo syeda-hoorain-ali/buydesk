@@ -7,7 +7,7 @@
  * instead. Quote text is untrusted and never sent to the model raw.
  */
 import {
-  compareQuotes as rankQuotes, isRationaleValid, templateRationale, validateDate, validateDeliveryDays,
+  compareQuotes as rankQuotes, differencesFromRecommended, rationaleProblem, templateRationale, validateDate, validateDeliveryDays,
   validateRawText, validateString,
 } from '../domain/index';
 import type { QuoteWarning, RankedQuote } from '../domain/index';
@@ -209,17 +209,22 @@ export async function compareQuotes(call: Call, input: RequestInput): Promise<Co
     cheaperButLate: pick(result.cheaper),
     premium: result.premiumMinor === null ? null : call.dec(result.premiumMinor),
     premiumPct: result.premiumPct,
+    quoteCount: ranked.length,
+    comparedWithRecommended: differencesFromRecommended(result).map(({ priceDifferenceMinor, ...d }) => ({ ...d, priceDifference: call.dec(priceDifferenceMinor) })),
   };
   let rationale: string | null = null;
   let rationaleSource: CompareQuotesView['rationaleSource'] = 'template';
   let note: string | undefined;
   if (ranked.length > 0) {
     const text = await explainWithTimeout(call.llm, llmInput);
-    if (text && isRationaleValid(text, llmInput)) {
+    const problem = rationaleProblem(text, llmInput);
+    if (text && !problem) {
       rationale = text.trim();
       rationaleSource = 'llm';
     } else {
       note = 'explanation unavailable';
+      // Say why, or a model that is always rejected looks just like one that never answers.
+      console.warn('BuyDesk: quote explanation not used:', problem);
     }
   }
   if (!rationale) rationale = templateRationale(result, call.fmt);

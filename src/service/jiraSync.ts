@@ -167,7 +167,8 @@ async function createIssue(call: Call, request: PurchaseRequest, attempts: numbe
       workType: project.workType || 'Task',
       summary: `[${request.requestNo}] ${request.title}`.slice(0, 255),
       labels: [BUYDESK_LABEL, stateLabel(request.status)],
-      description: request.description || request.title,
+      // One paragraph for people reading the work item: the item, then the reason.
+      description: `${request.description || request.title}${request.justification ? ` (Justification: ${request.justification})` : ''}`,
     });
     key = created.key;
     labelledStatus = request.status;

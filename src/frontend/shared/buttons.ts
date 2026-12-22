@@ -58,9 +58,11 @@ export function availableActions(state: RequestStatus, viewer: Partial<ViewerFla
       // Editing after submit is a material edit that resets approvals.
       if (v.isRequester) actions.push('edit');
       if (v.isOpenStepApprover) actions.push('approve', 'reject', 'request_changes');
+      // The requester may take the request back (event WITHDRAW).
+      if (v.isRequester) actions.push('cancel');
       break;
     case 'CHANGES_REQUESTED':
-      if (v.isRequester) actions.push('edit', 'add_quote', 'resubmit');
+      if (v.isRequester) actions.push('edit', 'add_quote', 'resubmit', 'cancel');
       break;
     case 'APPROVED':
       if (staff) actions.push('create_po');

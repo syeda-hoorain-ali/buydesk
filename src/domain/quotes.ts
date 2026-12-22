@@ -80,6 +80,54 @@ export function compareQuotes<Q extends QuoteInput>(
   return { rows, recommended, cheaper, premiumMinor, premiumPct, premiumWithinLimit, allLate };
 }
 
+/** How one quote differs from the recommended one. All figures are positive; the words give the direction. */
+export interface QuoteDifference {
+  vendor: string;
+  price: 'higher' | 'lower' | 'same';
+  priceDifferenceMinor: number;
+  /** The difference as a percentage of the recommended total ("A costs 11.1% more than B"). */
+  differencePctOfRecommended: number;
+  /** The difference as a percentage of this quote's total ("B costs 10% less than A"). */
+  differencePctOfThisQuote: number;
+  delivery: 'slower' | 'faster' | 'same';
+  deliveryDaysDifference: number;
+}
+
+/**
+ * Work out the differences a reader wants to hear about. The model gets these
+ * ready-made, so it never has to calculate, and rationaleProblem can check them
+ * like any other figure.
+ */
+export function differencesFromRecommended(result: QuoteComparison): QuoteDifference[] {
+  const best = result.recommended;
+  if (!best) return [];
+  const pct = (part: number, whole: number) => (whole > 0 ? Math.round((part * 1000) / whole) / 10 : 0);
+  return result.rows.filter((r) => r !== best).map((r) => {
+    const price = r.totalMinor - best.totalMinor;
+    const days = r.deliveryDays - best.deliveryDays;
+    return {
+      vendor: r.vendor,
+      price: price > 0 ? 'higher' : price < 0 ? 'lower' : 'same',
+      priceDifferenceMinor: Math.abs(price),
+      differencePctOfRecommended: pct(Math.abs(price), best.totalMinor),
+      differencePctOfThisQuote: pct(Math.abs(price), r.totalMinor),
+      delivery: days > 0 ? 'slower' : days < 0 ? 'faster' : 'same',
+      deliveryDaysDifference: Math.abs(days),
+    };
+  });
+}
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/** Matches one ISO date written out in English: "January 20, 2027", "20 Jan 2027", "January 20th". */
+function writtenDate(iso: string): RegExp {
+  const [year, month, day] = iso.split('-').map(Number) as [number, number, number]; // callers pass YYYY-MM-DD only
+  const name = MONTHS[month - 1] ?? 'never';
+  const m = `(?:${name}|${name.slice(0, 3)}\\.?)`;
+  const d = `0?${day}(?:st|nd|rd|th)?`;
+  return new RegExp(`\\b(?:${m} ${d}|${d} (?:of )?${m})(?:,? ${year})?(?!\\d)`, 'gi');
+}
+
 /**
  * Check that LLM text only mentions facts present in the structured input
  * (spec 8.4: reject otherwise and use the fixed template). Also enforces the
@@ -89,7 +137,8 @@ export function compareQuotes<Q extends QuoteInput>(
  * 1. At most 120 words.
  * 2. No URLs (http://, https://, www.) at all: the model has no reason to link anywhere.
  * 3. Request numbers (BD-0001) must appear as a request number in the input.
- * 4. ISO dates (2026-12-20) must appear as a date string in the input.
+ * 4. ISO dates (2026-12-20) must appear as a date string in the input. The same
+ *    date written out ("December 20, 2026", "20 Dec") is fine too.
  * 5. Every other number must equal a value from a NUMERIC field of the input.
  *    Numbers inside free text (vendor names, warning messages, terms) never
  *    count as allowed, because they can be written by a vendor and would let
@@ -98,15 +147,17 @@ export function compareQuotes<Q extends QuoteInput>(
  *    Formats are compared by value, so 6250, 6,250, $6,250 and 6,250.00 all match
  *    the input number 6250 (the "$" and "%" signs are not part of the number).
  *    Fields whose key ends in "Minor" are minor units and also match value / 100.
+ *    Fields whose key contains "Pct" may also be rounded to a whole percent.
  *
  * @param text model output
  * @param inputData the exact object given to the model
- * @returns true if the text is safe to show
+ * @returns why the text must not be shown (short, for the log), or null when it is safe
  */
-export function isRationaleValid(text: unknown, inputData: unknown): text is string {
-  if (typeof text !== 'string' || !text.trim() || text.trim().split(/\s+/).length > 120) return false;
+export function rationaleProblem(text: unknown, inputData: unknown): string | null {
+  if (typeof text !== 'string' || !text.trim()) return 'no text';
+  if (text.trim().split(/\s+/).length > 120) return 'longer than 120 words';
   // Rule 2: any link is rejected outright.
-  if (/https?:\/\/|www\./i.test(text)) return false;
+  if (/https?:\/\/|www\./i.test(text)) return 'contains a link';
 
   // Walk the input once and collect the allowed facts by kind.
   const allowedCents = new Set<number>(); // numeric values in hundredths, so 5.9 and 5.90 compare equal
@@ -118,6 +169,7 @@ export function isRationaleValid(text: unknown, inputData: unknown): text is str
       allowedCents.add(Math.round(v * 100));
       // Minor-unit fields (e.g. totalMinor: 590000) may be spoken as 5,900.00.
       if (/Minor$/.test(key)) allowedCents.add(Math.round(v));
+      if (/Pct/.test(key)) allowedCents.add(Math.round(v) * 100);
     } else if (typeof v === 'string') {
       // Strings only contribute whole structured values, never digits found inside prose.
       if (/^\d{4}-\d{2}-\d{2}$/.test(v)) allowedDates.add(v);
@@ -134,26 +186,34 @@ export function isRationaleValid(text: unknown, inputData: unknown): text is str
   let rest: string = text;
   // Rule 3: request numbers. Check, then blank them out so their digits are not re-checked.
   for (const m of rest.match(/\bBD-\d+\b/gi) || []) {
-    if (!allowedRequestNos.has(m.toUpperCase())) return false;
+    if (!allowedRequestNos.has(m.toUpperCase())) return 'unknown request number';
   }
   rest = rest.replace(/\bBD-\d+\b/gi, ' ');
   // Rule 4: ISO dates.
   for (const m of rest.match(/\b\d{4}-\d{2}-\d{2}\b/g) || []) {
-    if (!allowedDates.has(m)) return false;
+    if (!allowedDates.has(m)) return 'unknown date';
   }
   rest = rest.replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ');
+  // An allowed date written out. A wrong day or year stays in the text and fails rule 5.
+  for (const date of allowedDates) rest = rest.replace(writtenDate(date), ' ');
   // Vendor names may contain digits ("Vendor 3"); remove them (longest first) before checking numbers.
   [...vendorNames].sort((a, b) => b.length - a.length).forEach((name) => { rest = rest.split(name).join(' '); });
 
   // Rule 5: every remaining number must match a numeric input value.
   const found = rest.match(/\d[\d,.]*\d|\d/g) || [];
-  return found.every((raw) => {
+  const unknown = found.find((raw) => {
     const n = raw.replace(/[.,]+$/, '');
     // Accept plain digits with optional decimals, or correctly grouped thousands (6,250.00).
-    if (!/^\d+(\.\d+)?$/.test(n) && !/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(n)) return false;
+    if (!/^\d+(\.\d+)?$/.test(n) && !/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(n)) return true;
     const value = Number(n.replace(/,/g, ''));
-    return Number.isFinite(value) && allowedCents.has(Math.round(value * 100));
+    return !Number.isFinite(value) || !allowedCents.has(Math.round(value * 100));
   });
+  return unknown === undefined ? null : `number ${unknown} is not in the comparison`;
+}
+
+/** True when the text is safe to show; see rationaleProblem for the rules. */
+export function isRationaleValid(text: unknown, inputData: unknown): text is string {
+  return rationaleProblem(text, inputData) === null;
 }
 
 /**

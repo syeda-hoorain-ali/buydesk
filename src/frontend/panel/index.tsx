@@ -766,6 +766,13 @@ const App = () => {
         <Text color="color.text.subtle">No actions are available to you for a request in this state.</Text>
       )}
 
+      {/* Approvers need the reason to decide, so show it above the figures. */}
+      {request.justification ? (
+        <Section title="Justification">
+          <Text>{request.justification}</Text>
+        </Section>
+      ) : null}
+
       <Section title="Budget">
         <BudgetStrip budget={status.budget} currency={currency} />
       </Section>

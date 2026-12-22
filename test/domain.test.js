@@ -316,3 +316,23 @@ test('review: rationale numbers come only from numeric fields, any common format
   assert.equal(d.isRationaleValid('Details at https://example.com', input), false);
   assert.equal(d.isRationaleValid('Costs 62,50.', input), false);
 });
+
+test('rationale may state correct differences and written-out dates, not invented ones', () => {
+  const result = d.compareQuotes([
+    { vendor: 'Vendor A', totalMinor: 60_000, deliveryDays: 5 },
+    { vendor: 'Vendor B', totalMinor: 54_000, deliveryDays: 14 },
+  ], { needBy: '2027-01-20', today: '2026-12-22' });
+  const comparedWithRecommended = d.differencesFromRecommended(result);
+  assert.deepEqual(comparedWithRecommended, [{
+    vendor: 'Vendor A', price: 'higher', priceDifferenceMinor: 6000, differencePctOfRecommended: 11.1, differencePctOfThisQuote: 10,
+    delivery: 'faster', deliveryDaysDifference: 9,
+  }]);
+  const input = { needBy: '2027-01-20', comparedWithRecommended };
+  for (const ok of ['Vendor B is $60 cheaper than Vendor A.', 'Vendor B saves 10%.', 'Vendor A costs 11% more.', 'Vendor A is 9 days faster.',
+    'Both arrive before January 20, 2027.', 'Both arrive before 20 Jan 2027.', 'Needed by January 20th.']) {
+    assert.equal(d.rationaleProblem(ok, input), null, ok);
+  }
+  for (const bad of ['Vendor B is $65 cheaper.', 'Vendor B saves 12%.', 'Before January 21, 2027.', 'Before January 20, 2028.', 'Before 120 January.']) {
+    assert.match(d.rationaleProblem(bad, input), /^number /, bad);
+  }
+});
