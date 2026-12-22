@@ -75,10 +75,7 @@ export function makeHandler(entry: HandlerEntry, source: 'rovo' | 'mcp'): Action
       return { ok: false, data: null, error: { code: 'FORBIDDEN', message: 'Could not tell who is calling. Please sign in and try again.' } };
     }
     const input = pickDeclaredInputs(entry, payload);
-    // clientLabel is informational only (audit display), never used for access decisions.
-    const clientLabel = typeof input.clientLabel === 'string' ? input.clientLabel.slice(0, 60) : undefined;
-    delete input.clientLabel;
-    const ctx = { accountId, source, clientLabel };
+    const ctx = { accountId, source };
     try {
       const services = await loadServices();
       // MCP twins have their own handler name but share the service method.

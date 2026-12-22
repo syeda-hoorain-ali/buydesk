@@ -600,12 +600,26 @@ test('justification stays off the order line and reaches the Jira work item', as
 });
 
 test('the requester can withdraw a request that waits for approval or was sent back', async () => {
-  const { services } = await demoInstall();
+  const { services, jira } = await demoInstall();
   for (const sendBack of [false, true]) {
-    const { requestNo } = await mayaDraft(services, { quantity: 1, unitPrice: 100 });
+    const { requestNo, issueKey } = await mayaDraft(services, { quantity: 1, unitPrice: 100 });
     data(await services.submitRequest(as(MAYA), { requestNo, confirm: true }));
     if (sendBack) data(await services.decideRequest(as(OMAR), { requestNo, decision: 'request_changes', comment: 'Fix it', confirm: true }));
     assert.equal((await services.cancelRequest(as(OMAR), { requestNo })).error.code, 'FORBIDDEN');
     assert.equal(data(await services.cancelRequest(as(MAYA), { requestNo })).status, 'CANCELLED');
+    assert.equal(jira.issues.get(issueKey).finished, 'CANCELLED', 'the Jira item is finished too');
   }
+});
+
+test('only an ended request finishes the Jira item, and an outage is retried by the job', async () => {
+  const { services, jira, clock } = await demoInstall();
+  const { requestNo, issueKey } = await mayaDraft(services, { quantity: 1, unitPrice: 100 });
+  data(await services.submitRequest(as(MAYA), { requestNo, confirm: true }));
+  assert.equal(jira.issues.get(issueKey).finished, undefined);
+  jira.failing = true;
+  assert.equal(data(await services.decideRequest(as(OMAR), { requestNo, decision: 'reject', comment: 'No', confirm: true })).status, 'REJECTED');
+  jira.failing = false;
+  clock.advance(10 * 60_000);
+  await services.repairJiraSync();
+  assert.equal(jira.issues.get(issueKey).finished, 'REJECTED');
 });

@@ -6,6 +6,8 @@
  *   createIssue({projectKey, workType, summary, labels, description}) -> Promise<{key}>
  *   setStateLabel(issueKey, state)            // state is a request status, e.g. 'PENDING_APPROVAL';
  *                                             // the port turns it into the label stateLabel(state)
+ *   finishIssue(issueKey, state)              // the request ended: move the work item to a finished
+ *                                             // status; does nothing when the workflow does not allow it
  *   addComment(issueKey, text, mentionAccountId?)
  *   getGroups(accountId) -> Promise<string[]>
  *   isAdmin(accountId) -> Promise<boolean>
@@ -30,6 +32,7 @@ import type { RequestStatus } from '../domain/index';
 export interface JiraPort {
   createIssue(issue: { projectKey: string; workType: string; summary: string; labels: string[]; description: string }): Promise<{ key: string }>;
   setStateLabel(issueKey: string, state: RequestStatus): Promise<unknown>;
+  finishIssue(issueKey: string, state: RequestStatus): Promise<unknown>;
   addComment(issueKey: string, text: string, mentionAccountId?: string): Promise<unknown>;
   getGroups(accountId: string): Promise<string[]>;
   isAdmin(accountId: string): Promise<boolean>;
@@ -67,7 +70,7 @@ export const BUYDESK_LABEL = 'buydesk';
  */
 export function assertPorts({ jira, llm, clock }: { jira: JiraPort; llm: LlmPort; clock: Clock }): void {
   const need = {
-    jira: ['createIssue', 'setStateLabel', 'addComment', 'getGroups', 'isAdmin', 'canBrowse', 'issueExists', 'findIssueByRequestNo', 'getUserNames'],
+    jira: ['createIssue', 'setStateLabel', 'finishIssue', 'addComment', 'getGroups', 'isAdmin', 'canBrowse', 'issueExists', 'findIssueByRequestNo', 'getUserNames'],
     llm: ['explainQuotes'],
     clock: ['now'],
   };

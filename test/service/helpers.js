@@ -76,6 +76,13 @@ export function fakeJira() {
       for (const l of [...issue.labels]) if (l.startsWith('bd-')) issue.labels.delete(l);
       issue.labels.add(`bd-${state.toLowerCase().replaceAll('_', '-')}`);
     },
+    async finishIssue(key, state) {
+      jira.count('finishIssue');
+      jira.check();
+      const issue = jira.issues.get(key);
+      if (!issue) throw notFoundError(key);
+      issue.finished = state;
+    },
     async addComment(key, text, mention) {
       jira.count('addComment');
       jira.check();

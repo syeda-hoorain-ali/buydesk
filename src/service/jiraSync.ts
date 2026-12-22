@@ -20,7 +20,7 @@
  * state machine (event WORK_ITEM_REMOVED) as the system actor, which releases
  * its budget commitment (spec 11.6 "Work item deleted in Jira").
  */
-import { canTransition, transition } from '../domain/index';
+import { TERMINAL, canTransition, transition } from '../domain/index';
 import type { RequestStatus } from '../domain/index';
 import type { OutboxItem, OutboxKind, OutboxPayload, PurchaseRequest } from '../db/types';
 import type { Call } from './call';
@@ -122,6 +122,15 @@ async function workItemGone(call: Call, issueKey: string): Promise<boolean> {
 }
 
 /**
+ * Show the request's status on the work item: the label always, and the Jira
+ * status once the request has ended. Both steps are safe to repeat on a retry.
+ */
+async function showStatus(call: Call, issueKey: string, status: RequestStatus): Promise<void> {
+  await call.jira.setStateLabel(issueKey, status);
+  if (TERMINAL.includes(status)) await call.jira.finishIssue(issueKey, status);
+}
+
+/**
  * Perform the Jira call for one outbox row. Throws when Jira fails.
  */
 async function deliver(call: Call, row: DeliverableRow, attempts: number): Promise<DeliveryNote | undefined> {
@@ -132,7 +141,7 @@ async function deliver(call: Call, row: DeliverableRow, attempts: number): Promi
   try {
     if (row.kind === 'label') {
       // Always use the CURRENT status so a late retry can never set an old label.
-      await call.jira.setStateLabel(request.issueKey, request.status);
+      await showStatus(call, request.issueKey, request.status);
     } else if (row.kind === 'comment') {
       // `text!`: every place that queues a comment gives it a text (see JiraSyncItem).
       await call.jira.addComment(request.issueKey, row.payload.text!, row.payload.mentionAccountId || undefined);
@@ -178,7 +187,7 @@ async function createIssue(call: Call, request: PurchaseRequest, attempts: numbe
   const fresh = await call.repos.requests.getById(request.id);
   if (!fresh || fresh.issueKey !== key) return { note: 'another worker stored a key first' };
   // The status may have moved on while the item was being created, or the reused item has an old label.
-  if (fresh.status !== labelledStatus) await call.jira.setStateLabel(key, fresh.status);
+  if (fresh.status !== labelledStatus) await showStatus(call, key, fresh.status);
   return undefined;
 }
 

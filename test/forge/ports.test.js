@@ -97,3 +97,39 @@ test('LLM port accepts an answer that is a plain string', async () => {
   const port = createLlmPort({ chat: async () => ({ choices: [{ message: { content: ' Plain. ' } }] }) });
   assert.equal(await port.explainQuotes({ ranked: [] }), 'Plain.');
 });
+
+/** A Jira item with the given current category and offered moves ([name, category] pairs). */
+function workflow({ current = 'new', moves, postStatus = 204 }) {
+  return fakeJira((url, method) => {
+    if (method === 'POST') return { status: postStatus };
+    if (url.endsWith('/transitions')) return { json: { transitions: moves.map(([name, key]) => ({ id: name, to: { name, statusCategory: { key } } })) } };
+    return { json: { fields: { status: { name: 'Now', statusCategory: { key: current } } } } };
+  });
+}
+const moved = (calls) => calls.find((c) => c.method === 'POST')?.body.transition.id;
+
+test('finishIssue picks the status that fits how the request ended', async () => {
+  const moves = [['In progress', 'indeterminate'], ['Approved', 'done'], ['Rejected', 'done'], ['Done', 'done'], ['Canceled', 'done']];
+  for (const [state, expected] of [['CANCELLED', 'Canceled'], ['REJECTED', 'Rejected'], ['CLOSED', 'Done']]) {
+    const { calls, port } = workflow({ moves });
+    await port.finishIssue('BUY-1', state);
+    assert.equal(moved(calls), expected, state);
+  }
+  const custom = workflow({ moves: [['Approved', 'done'], ['Received', 'done']] });
+  await custom.port.finishIssue('BUY-1', 'CANCELLED');
+  assert.equal(moved(custom.calls), 'Received', 'any finished status, but never Approved');
+});
+
+test('finishIssue leaves the item alone when it is finished or no move fits', async () => {
+  for (const options of [{ current: 'done', moves: [['Done', 'done']] }, { moves: [['In progress', 'indeterminate'], ['Approved', 'done']] }]) {
+    const { calls, port } = workflow(options);
+    await port.finishIssue('BUY-1', 'CANCELLED');
+    assert.equal(moved(calls), undefined);
+  }
+});
+
+test('finishIssue accepts a workflow refusal but reports an outage', async () => {
+  const moves = [['Done', 'done']];
+  await workflow({ moves, postStatus: 400 }).port.finishIssue('BUY-1', 'CLOSED');
+  await assert.rejects(workflow({ moves, postStatus: 503 }).port.finishIssue('BUY-1', 'CLOSED'), (e) => e.status === 503);
+});

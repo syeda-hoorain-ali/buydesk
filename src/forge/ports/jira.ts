@@ -15,6 +15,7 @@
 // Named imports avoid default-import interop differences in the Forge bundler.
 import { asApp, route } from '@forge/api';
 import type { RequestProductMethod, Route } from '@forge/api';
+import type { RequestStatus } from '../../domain/index';
 import type { JiraPort } from '../../service/ports';
 
 /** An error from Jira: `status` is the HTTP status, `detail` the start of the response text. */
@@ -76,6 +77,39 @@ function adfParagraph(text: string, mentionAccountId?: string) {
 /** The label prefix used for state labels, e.g. bd-pending-approval. */
 const STATE_LABEL_PREFIX = 'bd-';
 
+/** A Jira status; category 'done' covers every finished status, whatever its name. */
+interface JiraStatus {
+  name: string;
+  statusCategory?: { key: string };
+}
+
+/** One move the workflow offers from the current status. */
+interface JiraTransition {
+  id: string;
+  to: JiraStatus;
+}
+
+/** Status names that say how a request ended, best match first (compared in lower case). */
+const CANCELLED_NAMES = ['cancelled', 'canceled', 'withdrawn', "won't do"];
+const REJECTED_NAMES = ['rejected', 'declined', 'denied'];
+const COMPLETED_NAMES = ['closed', 'completed', 'done', 'resolved'];
+
+/**
+ * Pick the move that ends the work item. A matching name wins, then the
+ * neutral "Closed"/"Done", then any other finished status, except one that would say the opposite
+ * (a cancelled request must not become "Approved", a completed one not "Rejected").
+ */
+function pickFinish(transitions: JiraTransition[], state: RequestStatus): JiraTransition | undefined {
+  const finished = transitions.filter((t) => t.to.statusCategory?.key === 'done');
+  const own = state === 'CANCELLED' ? CANCELLED_NAMES : state === 'REJECTED' ? REJECTED_NAMES : [];
+  for (const name of [...own, ...COMPLETED_NAMES]) {
+    const match = finished.find((t) => t.to.name.trim().toLowerCase() === name);
+    if (match) return match;
+  }
+  const misleading = ['approved', ...CANCELLED_NAMES, ...REJECTED_NAMES];
+  return finished.find((t) => !misleading.includes(t.to.name.trim().toLowerCase()));
+}
+
 /**
  * How long an "is admin?" answer is reused. The port object lives for the whole
  * warm container (it is created once per cold start in runtime.ts), so a plain
@@ -118,6 +152,30 @@ export function createJiraPort({ request = defaultRequest }: { request?: Request
       await jira('PUT', route`/rest/api/3/issue/${issueKey}`, {
         update: { labels: [...old.map((remove) => ({ remove })), { add: next }] },
       });
+    },
+
+    /**
+     * The request ended: move the work item to a finished status. Every site has
+     * its own workflow, so we ask Jira which moves exist. No suitable move, or a
+     * refusal (for example a required field on the screen), is not an error: the
+     * label already shows the state. Outages still throw, so they are retried.
+     */
+    async finishIssue(issueKey, state) {
+      const issue = await jira<{ fields: { status: JiraStatus } }>('GET', route`/rest/api/3/issue/${issueKey}?fields=status`);
+      if (issue.fields.status.statusCategory?.key === 'done') return; // already finished, perhaps by a person
+      const { transitions } = await jira<{ transitions: JiraTransition[] }>('GET', route`/rest/api/3/issue/${issueKey}/transitions`);
+      const move = pickFinish(transitions, state);
+      if (!move) {
+        console.warn('BuyDesk: the Jira workflow offers no finished status for a request that is', state);
+        return;
+      }
+      try {
+        await jira('POST', route`/rest/api/3/issue/${issueKey}/transitions`, { transition: { id: move.id } });
+      } catch (err) {
+        const status = (err as JiraError).status; // callJira puts the HTTP status on its errors
+        if (status !== 400 && status !== 403 && status !== 409) throw err;
+        console.warn('BuyDesk: the Jira workflow refused the finished status', status);
+      }
     },
 
     /** Add a comment, optionally mentioning one person. */

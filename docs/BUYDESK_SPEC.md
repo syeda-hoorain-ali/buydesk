@@ -416,7 +416,7 @@ A request counts against the budget period that contains its submit date.
 
 Jira holds the conversation anchor and labels; SQL is the source of truth for money and status.
 
-The app sets exactly one state label on the work item, bd-<state> (for example bd-pending-approval), and removes the previous one, so JQL works without custom fields.
+The app sets exactly one state label on the work item, bd-<state> (for example bd-pending-approval), and removes the previous one, so JQL works without custom fields. When a request ends (REJECTED, CANCELLED or CLOSED) the app also moves the work item to a finished Jira status: one with a matching name if the workflow offers it, otherwise another status of the Done category. If the workflow offers no such move or refuses it, the Jira status stays as it is.
 
 Migrations are idempotent and run through the Forge migration runner. An ensureMigrated() guard runs at the start of every cold invocation, and the same function is mapped to an hourly scheduled trigger.
 Entities
@@ -584,7 +584,7 @@ budget, spent, committed, remaining, asOf
  | 
 draft-request | 
 yes | 
-title, description, quantity, unitPrice, vendor?, costCenter?, needBy, justification?, clientRequestId?, clientLabel? | 
+title, description, quantity, unitPrice, vendor?, costCenter?, needBy, justification?, clientRequestId? | 
 requestNo, issueKey, total, policy, budgetImpact, nextStep
  | 
 add-request-line | 
@@ -634,7 +634,7 @@ More than 30 write calls from one account in 10 minutes
 CONFIRMATION_REQUIRED | 
 A write action was called without confirm: true (agent-only actions)
 Identity and authorization. Handlers use asApp for Jira and storage calls and decide access from context.accountId plus the stored request (requester, approver or Finance/admin role). Tool paths do not depend on asUser: a community report says asUser tools in rovo:mcp return MCP_UNAUTHENTICATED (“User consent required”) and the consent does not persist. Day-one spike S1 confirms this on the dev site.
-Source attribution. The runtime’s attribution metadata for MCP-invoked tools was described by the Atlassian RFC as not fully specified. Handlers record the invocation source if the runtime provides it, otherwise tool, plus the optional clientLabel string the caller supplies (for example “Claude Code”). clientLabel is informational and never used for access decisions.
+Source attribution. The runtime’s attribution metadata for MCP-invoked tools was described by the Atlassian RFC as not fully specified. Handlers record the invocation source if the runtime provides it, otherwise tool. draft-request does not take a clientLabel: an action has at most 10 inputs and justification needs the place. The clientLabel column stays for older requests; it is informational and never used for access decisions.
 Connecting external clients (Preview)
 
 A site or org admin opens Atlassian Administration, then Apps, Sites, the site, Connected apps, selects BuyDesk and turns on the tools to expose. This is per installation.
@@ -1302,7 +1302,7 @@ State PARTIALLY_RECEIVED then RECEIVED; match result passes; spent increases by 
 AC-11 | 
 Claude Code connected through the MCP endpoint, tools enabled | 
 The client calls check-policy then draft-request for a 1,200 license | 
-Both return ok: true; a draft exists with source mcp and the client label; no submit tool is available to the client
+Both return ok: true; a draft exists with source mcp; no submit tool is available to the client
  | 
 AC-12 | 
 Same clientRequestId sent twice | 

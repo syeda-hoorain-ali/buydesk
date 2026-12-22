@@ -36,7 +36,9 @@ drops their `cost_center_groups` rows; `costCenters.list()` returns active ones,
 ## Ports injected into services (src/service/ports.ts documents them)
 ```
 jira = { createIssue({projectKey, workType, summary, labels, description}) -> {key},
-         setStateLabel(issueKey, state), addComment(issueKey, text, mentionAccountId?),
+         setStateLabel(issueKey, state),
+         finishIssue(issueKey, state),                        // ended request: move the item to a Done-category status if the workflow allows
+         addComment(issueKey, text, mentionAccountId?),
          getGroups(accountId) -> string[], isAdmin(accountId) -> bool, canBrowse(accountId, issueKey) -> bool,
          issueExists(issueKey) -> bool,                       // false only on 404 (work item deleted)
          findIssueByRequestNo(requestNo) -> {key} | null,     // reuse an item a timed-out create already made

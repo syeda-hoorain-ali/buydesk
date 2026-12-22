@@ -414,7 +414,7 @@ modules:
           title: "description"
           type: string
           required: true
-          description: "What is needed and why, including any business justification."
+          description: "The item or service being bought, as it should read on the order line. Not the reason."
         quantity:
           title: "quantity"
           type: integer
@@ -450,11 +450,11 @@ modules:
           type: string
           required: false
           description: "Caller-chosen id; sending it again returns the same draft."
-        clientLabel:
-          title: "clientLabel"
+        justification:
+          title: "justification"
           type: string
           required: false
-          description: "Name of the calling client, for example Claude Code. Informational only."
+          description: "Why it is needed: the business reason, if the person gave one."
     - key: add-request-line-mcp
       name: "Add request line (MCP)"
       function: addRequestLineMcp
